@@ -2,7 +2,7 @@
 
 👉 **在线直接使用**：**https://nukoahgnay.github.io/pokecatch-sim/**
 
-面向 [Poké'Catch](https://pokecatch-online.app/) 的纯前端静态战斗模拟器与自动配队工具（已同步至 **v0.6.22**）。所有存档解析、蒙特卡洛模拟与配队搜索均在浏览器本地完成，**零上传、零插件注入、零页面接触**。
+面向 [Poké'Catch](https://pokecatch-online.app/) 的纯前端静态战斗模拟器与自动配队工具。所有存档解析、蒙特卡洛模拟与配队搜索均在浏览器本地完成，**零上传、零插件注入、零页面接触**。
 
 ## 支持功能
 
@@ -19,12 +19,25 @@
    - **方法 B（备用：F12 控制台）**：在游戏页按 `F12` → 切到 Console 输入 `copy(localStorage.getItem('gachamon-save-v1'))` 回车 → 切回模拟器按 `Ctrl+V` 即可导入（也支持在弹窗里粘贴 JSON 文本或拖入本地备份的 `.json` 文件）。
    - **免导入体验**：也可点导入弹窗左下角 **载入示例 60 宠测试盒子**，或直接切到「手动自选 / 全图鉴」体验。
 
-## 同步官网更新 & 本地构建
+## 自动追更 & 本地开发
 
-当 `pokecatch-online.app` 更新版本时，在本地目录执行（需要 Node.js 18+）：
+本仓库已配置 GitHub Actions 定时检查官网 `boot.js`，当 `pokecatch-online.app` 发布新版时会自动同步数据、通过 1:1 战斗校验并重新构建部署。
+
+本地开发或手动同步（需要 Node.js 18+，零第三方依赖）：
 
 ```powershell
-node sync-data.mjs --build
+# 检查官网更新；若有新版则同步 src/game-data.json 并重新打包 index.html
+npm run sync
+
+# 修改 src/ 后重新打包单文件 index.html
+npm run build
+
+# 与官网真实战斗引擎做同随机种子 1:1 逐数值交叉校验（首次需先执行 npm run sync:force）
+npm run verify
 ```
 
-脚本会轻量检查官网 `boot.js`，检测到新版本时自动拉取最新数据更新 `src/game-data.json` 并重新打包单文件 `index.html`。
+## 免责声明 & 协议
+
+- 本项目为社区非官方开源辅助计算工具，采用 [MIT License](./LICENSE) 开源。
+- 工具仅在浏览器本地读取玩家主动复制的存档文本进行离线模拟，**不修改游戏数据、不注入游戏页面、不上传任何存档信息**。
+- 本项目与 Poké'Catch 官方及 Nintendo / Creatures Inc. / GAME FREAK Inc. / The Pokémon Company 无任何关联。

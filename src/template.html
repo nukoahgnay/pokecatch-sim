@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Poké'Catch 精英神兽 &amp; 精英联盟胜率模拟器（纯离线 1:1）</title>
+  <title>Poké'Catch 1:1 战斗模拟器 &amp; 配队搜索器</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='29' fill='%23161b22' stroke='%23e6edf3' stroke-width='4'/%3E%3Cpath d='M3 32a29 29 0 0 1 58 0Z' fill='%23ef4444'/%3E%3Crect x='3' y='29' width='58' height='6' fill='%23161b22'/%3E%3Ccircle cx='32' cy='32' r='9' fill='%23f8fafc' stroke='%23161b22' stroke-width='4'/%3E%3C/svg%3E" />
   <style>
 /*__INLINE_STYLE__*/
   </style>
@@ -31,7 +32,7 @@
         <option value="all100">等级：全盒子按Lv.100</option>
         <option value="real">等级：严格按存档实时等级</option>
       </select>
-      <select id="global-shiny-mode" title="v0.6.0 地区异色图鉴加成：按所属地区异色图鉴完成度每 10% 加 +2%，最高 +20%">
+      <select id="global-shiny-mode" title="v0.6+ 地区异色图鉴加成：按所属地区异色图鉴完成度每 10% 加 +2%，最高 +20%">
         <option value="auto" selected>闪光：按存档异色图鉴(0~+20%)</option>
         <option value="max20">闪光：异色图鉴拉满(+20%)</option>
         <option value="legacy10">闪光：固定(+10%)</option>
@@ -40,6 +41,7 @@
       <button class="btn accent" id="btn-paste-import" title="直接读取剪贴板导入存档（也可在页面任意位置按 Ctrl+V）">📋 一键剪贴板导入</button>
       <button class="btn primary" id="btn-open-import">导入 / 书签教程</button>
       <button class="btn ghost" id="btn-load-active-team" disabled title="载入存档里当前的出战/区域/联盟队伍">载入存档队伍</button>
+      <a class="btn ghost small" href="https://github.com/nukoahgnay/pokecatch-sim" target="_blank" rel="noopener noreferrer" style="text-decoration:none;" title="GitHub 开源仓库 · 反馈问题与更新日志">GitHub</a>
     </div>
   </header>
 
@@ -374,10 +376,10 @@
           </select>
         </label>
         <label class="field">
-          <span>每日远征队数（v0.6.0 满额 10 队 · 单次收益 ×1.2 · 最深 1000F）</span>
+          <span>每日远征队数（v0.6+ 满额 10 队 · 单次收益 ×1.2 · 最深 1000F）</span>
           <select id="farm-ug-teams">
             <option value="remain">🎯 按今日剩余次数排班（读取存档）</option>
-            <option value="10" selected>10 队（v0.6.0 满额每日 · 30 只不重叠）</option>
+            <option value="10" selected>10 队（v0.6+ 满额每日 · 30 只不重叠）</option>
             <option value="9">9 队（+1 槽位每日 · 27 只不重叠）</option>
             <option value="8">8 队（基础每日 · 24 只不重叠）</option>
             <option value="6">前 6 队（18 只不重叠）</option>

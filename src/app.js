@@ -490,14 +490,14 @@
         <div class="kv"><span>满怒爆发</span><b>${esc(burstName)}</b></div>
         ${state.eliteTier === 0
           ? `<div class="kv" style="grid-column:1/-1;"><span>普通气场 Aura（受非闪高Rank影响）</span><b>×${cfg.aura.toFixed(3)}</b></div>`
-          : `<div class="kv" style="grid-column:1/-1;"><span>精英规则（v0.6.0）</span><b>限 ${C.ELITE.LEGENDS} 神兽 / 1 Mega · 超阶按 1/10 计</b></div>`
+          : `<div class="kv" style="grid-column:1/-1;"><span>精英规则（v0.6+）</span><b>限 ${C.ELITE.LEGENDS} 神兽 / 1 Mega · 超阶按 1/10 计</b></div>`
         }
         ${gemLabel
           ? `<div class="kv" style="grid-column:1/-1;"><span>💎 精英首通奖励宝石</span><b>${esc(gemLabel)}</b></div>`
           : ''
         }
         ${progText && !boss.noElite
-          ? `<div class="kv" style="grid-column:1/-1;"><span>📌 存档进度（v0.6.0 重置后）</span><b>${esc(progText)}</b></div>`
+          ? `<div class="kv" style="grid-column:1/-1;"><span>📌 存档进度（v0.6+ 重置后）</span><b>${esc(progText)}</b></div>`
           : ''
         }
       </div>
@@ -1843,7 +1843,7 @@
             <div class="panel-hd">
               <div>
                 <h2>⛏️ 地下通道${isRemainMode && state.autoPoolMode === 'box' ? '今日剩余' : '每日'} ${res.teams.length} 队最优编队 · ${esc(thName)} <span class="tag">${esc(poolLabel)}</span></h2>
-                <div class="muted small" style="margin-top:2px;">v0.6.0 规则：最深 1000 层（100F 起敌人带 R1~R5 等阶、250F 起每层多场野怪），每日满额 10 次 ×1.2 收益，每队限 1 只 Mega · 日均星桃果 ${tot.starf.toFixed(1)} 个 · 石板 ${tot.plate.toFixed(2)} 块</div>
+                <div class="muted small" style="margin-top:2px;">v0.6+ 规则：最深 1000 层（100F 起敌人带 R1~R5 等阶、250F 起每层多场野怪），每日满额 10 次 ×1.2 收益，每队限 1 只 Mega · 日均星桃果 ${tot.starf.toFixed(1)} 个 · 石板 ${tot.plate.toFixed(2)} 块</div>
                 ${activeBanner}
                 ${excludeBanner}
               </div>

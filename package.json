@@ -1,0 +1,22 @@
+{
+  "name": "pokecatch-sim",
+  "version": "0.6.22",
+  "private": true,
+  "description": "1:1 offline/browser battle simulator, team optimizer, and upgrade advisor for Poké'Catch",
+  "license": "MIT",
+  "homepage": "https://nukoahgnay.github.io/pokecatch-sim/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nukoahgnay/pokecatch-sim.git"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "sync": "node sync-data.mjs --build",
+    "sync:force": "node sync-data.mjs --force --build",
+    "check": "node sync-data.mjs --check",
+    "build": "node build.mjs",
+    "verify": "node test-verify.mjs"
+  }
+}

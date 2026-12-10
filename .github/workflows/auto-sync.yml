@@ -1,0 +1,86 @@
+name: Auto Sync Poké'Catch Data
+
+on:
+  schedule:
+    # 每 6 小时自动检查一次官网 boot.js 是否有新版构建
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: '强制重新同步并打包（即使 BUILD 未变）'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: auto-sync-pokecatch
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check upstream BUILD
+        id: check
+        run: |
+          node -e '
+            const fs = require("fs");
+            const local = JSON.parse(fs.readFileSync("src/game-data.json", "utf8")).meta || {};
+            fetch("https://pokecatch-online.app/boot.js").then(r => {
+              if (!r.ok) throw new Error("HTTP " + r.status);
+              return r.text();
+            }).then(txt => {
+              const remote = /window\.BUILD="([^"]+)"/.exec(txt)?.[1] || "";
+              const force = process.env.FORCE_SYNC === "true";
+              const changed = force || (remote && remote !== local.build);
+              console.log({ localBuild: local.build, remoteBuild: remote, force, changed });
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, `changed=${changed}\nremote=${remote}\n`);
+            });
+          '
+        env:
+          FORCE_SYNC: ${{ inputs.force || false }}
+
+      - name: Sync game data and rebuild index.html
+        if: steps.check.outputs.changed == 'true'
+        run: node sync-data.mjs --force --build
+
+      - name: Run 1:1 engine verification tests
+        if: steps.check.outputs.changed == 'true'
+        run: node test-verify.mjs
+
+      - name: Commit and push updated bundle
+        id: push
+        if: steps.check.outputs.changed == 'true'
+        run: |
+          if git diff --quiet src/game-data.json index.html; then
+            echo "No changes to commit."
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          VER=$(node -e 'const m=JSON.parse(require("fs").readFileSync("src/game-data.json","utf8")).meta; console.log(`${m.version||""} (${m.build})`.trim())')
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src/game-data.json index.html
+          git commit -m "chore(sync): update game data to ${VER}"
+          git push
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Trigger GitHub Pages rebuild
+        if: steps.push.outputs.pushed == 'true'
+        continue-on-error: true
+        run: |
+          curl -fsSL -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            "https://api.github.com/repos/${{ github.repository }}/pages/builds"

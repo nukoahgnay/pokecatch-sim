@@ -17,12 +17,21 @@ const engine = createEngine(DATA);
 
 // 找到 app.js / lang-zh.js（优先用命令行 --from-dir，否则默认读 data/live-app.js 与 data/live-lang-zh.js）
 const dirIdx = process.argv.indexOf('--from-dir');
-const appCode = dirIdx >= 0
-  ? fs.readFileSync(path.join(process.argv[dirIdx + 1], 'app.js'), 'utf8')
-  : fs.readFileSync(path.join(__dirname, 'data/live-app.js'), 'utf8');
-const zhCode = dirIdx >= 0
-  ? fs.readFileSync(path.join(process.argv[dirIdx + 1], 'lang-zh.js'), 'utf8')
-  : fs.readFileSync(path.join(__dirname, 'data/live-lang-zh.js'), 'utf8');
+const appPath = dirIdx >= 0
+  ? path.join(process.argv[dirIdx + 1], 'app.js')
+  : path.join(__dirname, 'data/live-app.js');
+const zhPath = dirIdx >= 0
+  ? path.join(process.argv[dirIdx + 1], 'lang-zh.js')
+  : path.join(__dirname, 'data/live-lang-zh.js');
+if (!fs.existsSync(appPath) || !fs.existsSync(zhPath)) {
+  console.error(
+    `[verify] 缺少实机脚本缓存文件：\n  ${appPath}\n  ${zhPath}\n` +
+    `请先运行 "npm run sync:force"（或 "node sync-data.mjs --force"）拉取最新官网脚本后再执行校验。`
+  );
+  process.exit(1);
+}
+const appCode = fs.readFileSync(appPath, 'utf8');
+const zhCode = fs.readFileSync(zhPath, 'utf8');
 const { G, win } = runGameCoreInSandbox(appCode, zhCode);
 
 // 初始化真实游戏状态
