@@ -762,7 +762,12 @@ async function runCli() {
 
   const { build, appCode, zhCode, fromDir, prevMeta, remote } = result;
   const { G, win } = runGameCoreInSandbox(appCode, zhCode);
+  const latestLog = extractLatestChangelog(appCode, G);
+  const verMatch = latestLog.title?.match(/v\d+\.\d+(?:\.\d+)?/i);
+  const gameVersion = verMatch ? verMatch[0] : prevMeta?.gameVersion || null;
   const data = extractGameData(G, win, build);
+  if (gameVersion) data.meta.version = gameVersion;
+  if (latestLog.date) data.meta.changelogDate = latestLog.date;
 
   fs.mkdirSync(OUT_DIR, { recursive: true });
   fs.writeFileSync(OUT_JSON, JSON.stringify(data));
@@ -772,8 +777,6 @@ async function runCli() {
     fs.writeFileSync(CACHE_APP, appCode, 'utf8');
     fs.writeFileSync(CACHE_ZH, zhCode, 'utf8');
 
-    const latestLog = extractLatestChangelog(appCode, G);
-    const verMatch = latestLog.title?.match(/v\d+\.\d+(?:\.\d+)?/i);
     const counts = {
       pokedex: Object.keys(data.pokedex).length,
       moves: Object.keys(data.moves).length,
@@ -782,7 +785,7 @@ async function runCli() {
     };
     const nextMeta = {
       build,
-      gameVersion: verMatch ? verMatch[0] : prevMeta?.gameVersion || null,
+      gameVersion,
       changelogDate: latestLog.date,
       changelogTitle: latestLog.title,
       appUrl: remote.appUrl,

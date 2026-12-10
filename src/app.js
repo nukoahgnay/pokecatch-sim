@@ -2879,7 +2879,7 @@
   /* ---------------- 事件绑定 & 初始化 ---------------- */
 
   function init() {
-    $('#meta-line').textContent = `游戏构建 ${DATA.meta.build} (v0.6.0) · ${DATA.bosses.length} 神兽/超级首领 + ${LEAGUES.length} 精英联盟 · 1:1 离线引擎`;
+    $('#meta-line').textContent = `游戏构建 ${DATA.meta.build} (${DATA.meta.version || 'v0.6.x'}) · ${DATA.bosses.length} 神兽/超级首领 + ${LEAGUES.length} 精英联盟 · 1:1 引擎`;
 
     // 顶部导航
     $('#main-nav').querySelectorAll('.nav-tab').forEach((btn) => {
