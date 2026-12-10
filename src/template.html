@@ -1,0 +1,684 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Poké'Catch 精英神兽 &amp; 精英联盟胜率模拟器（纯离线 1:1）</title>
+  <style>
+/*__INLINE_STYLE__*/
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <div>
+        <h1>Poké'Catch 精英神兽 &amp; 精英联盟胜率模拟器</h1>
+        <div class="sub" id="meta-line">纯离线 1:1 本地引擎 · 零网络请求 · 零页面接触</div>
+      </div>
+    </div>
+
+    <nav class="nav-tabs" id="main-nav">
+      <button class="nav-tab active" data-view="sim">⚔️ 神兽/联盟模拟</button>
+      <button class="nav-tab" data-view="scan">📋 可通关总览</button>
+      <button class="nav-tab" data-view="farm">⛏️ 地下 / 工厂 / 首领 / 对战塔</button>
+      <button class="nav-tab" data-view="advise">🌱 推荐养成</button>
+    </nav>
+
+    <div class="top-actions">
+      <select id="global-lv-mode" title="解决转生（进阶 Rank）后等级重置为 Lv.5 导致模拟失真的问题">
+        <option value="rank100" selected>等级：已转生(R1+)按Lv.100</option>
+        <option value="all100">等级：全盒子按Lv.100</option>
+        <option value="real">等级：严格按存档实时等级</option>
+      </select>
+      <select id="global-shiny-mode" title="v0.6.0 地区异色图鉴加成：按所属地区异色图鉴完成度每 10% 加 +2%，最高 +20%">
+        <option value="auto" selected>闪光：按存档异色图鉴(0~+20%)</option>
+        <option value="max20">闪光：异色图鉴拉满(+20%)</option>
+        <option value="legacy10">闪光：固定(+10%)</option>
+      </select>
+      <span class="pill" id="save-pill">未导入存档</span>
+      <button class="btn accent" id="btn-paste-import" title="直接读取剪贴板导入存档（也可在页面任意位置按 Ctrl+V）">📋 一键剪贴板导入</button>
+      <button class="btn primary" id="btn-open-import">导入 / 书签教程</button>
+      <button class="btn ghost" id="btn-load-active-team" disabled title="载入存档里当前的出战/区域/联盟队伍">载入存档队伍</button>
+    </div>
+  </header>
+
+  <!-- ==================== 视图 1：单目标模拟 & 自动配队 ==================== -->
+  <main class="layout" id="view-sim">
+    <!-- 左栏：目标神兽 / 精英联盟与难度环境 -->
+    <aside class="panel boss-panel">
+      <div class="panel-hd">
+        <h2>1. 选择挑战目标</h2>
+        <span class="muted small" id="boss-count"></span>
+      </div>
+
+      <div class="kind-tabs" id="target-kind-tabs">
+        <button class="kind-btn active" data-kind="all">全部</button>
+        <button class="kind-btn" data-kind="boss">神兽/超级 (76)</button>
+        <button class="kind-btn" data-kind="league">🏆 精英联盟 (6)</button>
+      </div>
+
+      <div class="region-tabs" id="region-tabs"></div>
+
+      <div class="search-row">
+        <input type="search" id="boss-search" placeholder="搜索神兽 / 精英联盟 / 天王名…" />
+        <select id="target-gem-filter" title="按精英通关掉落/可选的传说宝石属性筛选"></select>
+        <label class="chk" style="font-size:11.5px;margin-top:2px;" title="导入真实存档后，隐藏尚未捕获/未通关地区的未解锁精英目标">
+          <input type="checkbox" id="target-only-unlocked" />
+          <span>仅显示存档已解锁的精英目标</span>
+        </label>
+        <label class="chk" style="font-size:11.5px;margin-top:2px;" title="导入真实存档后，自动隐藏主属性传说宝石已全部领完的目标（同时过滤不掉传说宝石的周二蛋白石团战）">
+          <input type="checkbox" id="target-only-unclaimed" checked />
+          <span>💎 仅显示还有未领传说宝石奖励的目标</span>
+        </label>
+      </div>
+
+      <div class="boss-list" id="boss-list"></div>
+
+      <div class="divider"></div>
+
+      <div class="section-label">难度档位</div>
+      <div class="tier-bar" id="tier-bar">
+        <button class="tier-btn" data-tier="0">普通</button>
+        <button class="tier-btn" data-tier="1">精英 I</button>
+        <button class="tier-btn" data-tier="2">精英 II</button>
+        <button class="tier-btn" data-tier="3">精英 III</button>
+        <button class="tier-btn" data-tier="4">精英 IV</button>
+        <button class="tier-btn active" data-tier="5">精英 V</button>
+        <button class="tier-btn" data-tier="6" title="精英 V 后解锁的 ✦ 异色传说挑战（Boss 为异色 +10% 面板）">✦ 异色</button>
+      </div>
+
+      <div class="env-grid">
+        <label class="field" id="field-weather">
+          <span>天气</span>
+          <select id="env-weather"></select>
+        </label>
+        <label class="field" id="field-autoswitch" hidden>
+          <span>自动换宠（autoSwitch）</span>
+          <select id="env-autoswitch">
+            <option value="1" selected>开启（游戏默认）</option>
+            <option value="0">关闭（按槽位顺序）</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>昼夜</span>
+          <select id="env-night">
+            <option value="0">白天</option>
+            <option value="1">夜晚（鬼/恶 ×1.1）</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>模拟场次</span>
+          <select id="sim-runs">
+            <option value="200">200 场（极速）</option>
+            <option value="500" selected>500 场（推荐）</option>
+            <option value="1000">1000 场（精确）</option>
+            <option value="2000">2000 场（高精）</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="boss-card" id="boss-detail"></div>
+    </aside>
+
+    <!-- 右侧主区：阵容编辑 + 模拟结果 + 自动配队 + 盒子/图鉴 -->
+    <section class="workspace">
+      <!-- 当前阵容 -->
+      <div class="panel">
+        <div class="panel-hd">
+          <div>
+            <h2>2. 当前测试阵容 <span class="muted small" id="team-meta">（0 / 6）</span></h2>
+          </div>
+          <div class="hd-btns">
+            <button class="btn ghost small" id="btn-clear-team">清空阵容</button>
+            <button class="btn accent" id="btn-auto-team">⚡ 自动搜索高胜率阵容</button>
+            <button class="btn primary" id="btn-run-sim">▶ 开始模拟胜率</button>
+          </div>
+        </div>
+
+        <div class="team-rule-warn" id="team-warn" hidden></div>
+        <div class="team-slots" id="team-slots"></div>
+      </div>
+
+      <!-- 模拟结果 + 自动推荐 -->
+      <div class="results-grid">
+        <div class="panel" id="sim-result-panel">
+          <div class="panel-hd">
+            <h2>模拟胜率报告</h2>
+            <span class="muted small" id="sim-elapsed"></span>
+          </div>
+          <div id="sim-result-body">
+            <div class="empty-hint">配置 1～6 只宝可梦，点击「开始模拟胜率」或「自动搜索高胜率阵容」。</div>
+          </div>
+        </div>
+
+        <div class="panel" id="auto-panel">
+          <div class="panel-hd">
+            <h2>⚡ 自动高胜率阵容推荐</h2>
+            <div class="auto-opts">
+              <label class="chk" title="包含培育屋与地下矿洞中的宝可梦">
+                <input type="checkbox" id="opt-include-away" checked />
+                <span>含培育屋/地下</span>
+              </label>
+              <select id="auto-pool-mode" title="自动配队候选池来源">
+                <option value="box">从我的存档盒子搜索</option>
+                <option value="dex-r0">全图鉴模板（Lv100 R0）</option>
+                <option value="dex-r3">全图鉴模板（Lv100 R3）</option>
+                <option value="dex-r5">全图鉴模板（Lv100 R5）</option>
+                <option value="dex-max">全图鉴满配（Lv100 R5+满口味+非神兽闪）</option>
+              </select>
+            </div>
+          </div>
+          <div class="progress-wrap" id="auto-progress" hidden>
+            <div class="progress-bar"><i id="auto-progress-fill"></i></div>
+            <div class="progress-row">
+              <span id="auto-progress-text">准备中…</span>
+              <button class="btn ghost xs" id="btn-cancel-auto">取消</button>
+            </div>
+          </div>
+          <div id="auto-results-body">
+            <div class="empty-hint">
+              点击「⚡ 自动搜索高胜率阵容」，算法将自动遵守对应规则（精英神兽限 1 神兽；精英联盟无神兽数量限制，禁止重复物种），通过启发式初筛 + 局部换人优化 + 蒙特卡洛复验找出最高胜率组合。
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 宝可梦挑选区（我的盒子 / 全图鉴手动添加） -->
+      <div class="panel picker-panel">
+        <div class="panel-hd">
+          <div class="tabs" id="picker-tabs">
+            <button class="tab active" data-tab="box">我的存档盒子 <span class="badge" id="box-count-badge">0</span></button>
+            <button class="tab" data-tab="dex">手动自选 / 全图鉴</button>
+          </div>
+          <div class="picker-filters">
+            <input type="search" id="picker-search" placeholder="搜索宝可梦名 / 编号 / 属性…" />
+            <select id="picker-sort">
+              <option value="boss">按对当前目标克制评分</option>
+              <option value="rank">按 Rank 阶数</option>
+              <option value="level">按等级</option>
+              <option value="bst">按种族值</option>
+              <option value="id">按图鉴号</option>
+            </select>
+            <label class="chk"><input type="checkbox" id="picker-shiny-only" /><span>仅闪光</span></label>
+            <label class="chk"><input type="checkbox" id="picker-nolegend" /><span>排除神兽</span></label>
+          </div>
+        </div>
+        <div class="picker-grid" id="picker-grid"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== 视图 2：当前 Box 可打过神兽 / 精英联盟总览 ==================== -->
+  <main class="scan-layout" id="view-scan" hidden>
+    <div class="panel">
+      <div class="panel-hd">
+        <div>
+          <h2>📋 当前 Box 可通关神兽 &amp; 精英联盟扫描</h2>
+          <div class="muted small" style="margin-top:2px;">自动为每个神兽与精英联盟搜索你当前盒子里的最佳阵容，并按你设定的胜率阈值筛选出能打过的目标与最高可过阶数。</div>
+        </div>
+        <div class="hd-btns">
+          <button class="btn ghost" id="btn-cancel-scan" hidden>取消扫描</button>
+          <button class="btn accent" id="btn-start-scan">🚀 开始扫描当前 Box</button>
+        </div>
+      </div>
+
+      <div class="scan-controls">
+        <div class="scan-ctrl-group">
+          <span class="ctrl-label">判定“能打过”的胜率阈值</span>
+          <div class="threshold-row">
+            <div class="preset-btns" id="threshold-presets">
+              <button class="reg-btn" data-th="50">50%</button>
+              <button class="reg-btn" data-th="70">70%</button>
+              <button class="reg-btn active" data-th="80">80%</button>
+              <button class="reg-btn" data-th="90">90%</button>
+              <button class="reg-btn" data-th="95">95%</button>
+            </div>
+            <div class="th-input-wrap">
+              <input type="number" id="scan-threshold" min="1" max="100" value="80" />
+              <span>%</span>
+            </div>
+          </div>
+        </div>
+
+        <label class="field">
+          <span>扫描方式</span>
+          <select id="scan-target-tier">
+            <option value="max" selected>探测最高可过阶数（普通 / E1～E5）</option>
+            <option value="6">仅测 精英 ✦（异色）</option>
+            <option value="5">仅测 精英 V</option>
+            <option value="4">仅测 精英 IV</option>
+            <option value="3">仅测 精英 III</option>
+            <option value="2">仅测 精英 II</option>
+            <option value="1">仅测 精英 I</option>
+            <option value="0">仅测 普通神兽</option>
+          </select>
+        </label>
+
+        <label class="field">
+          <span>扫描范围</span>
+          <select id="scan-scope">
+            <option value="all" selected>全部（76 首领 + 6 精英联盟）</option>
+            <option value="league">仅 精英联盟（6 大地区）</option>
+            <option value="boss">仅 神兽/超级首领（76 个）</option>
+          </select>
+        </label>
+
+        <label class="field">
+          <span>地区筛选</span>
+          <select id="scan-region">
+            <option value="all" selected>全部地区</option>
+            <option value="kanto">关都</option>
+            <option value="johto">城都</option>
+            <option value="hoenn">丰缘</option>
+            <option value="sinnoh">神奥</option>
+            <option value="unova">合众</option>
+            <option value="kalos">卡洛斯</option>
+          </select>
+        </label>
+
+        <label class="field">
+          <span>验证精度</span>
+          <select id="scan-verify-runs">
+            <option value="80">极速（80 场/目标）</option>
+            <option value="150" selected>标准（150 场/目标）</option>
+            <option value="300">精确（300 场/目标）</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="scan-controls-sub">
+        <label class="field" style="flex:0 0 240px;">
+          <span>按需要的传说宝石筛选</span>
+          <select id="scan-gem-filter"></select>
+        </label>
+        <label class="chk" style="margin-top:16px;" title="按游戏 LegendZones.eliteShown / leagueOpen 规则，自动跳过未捕获神兽与未通关地区的精英联盟">
+          <input type="checkbox" id="scan-only-unlocked" checked />
+          <span>仅扫描存档已解锁的精英神兽 / 联盟（推荐）</span>
+        </label>
+        <label class="chk" style="margin-top:16px;" title="按存档 got 记录自动跳过主属性传说宝石已领完的目标，只扫还能拿新宝石的目标">
+          <input type="checkbox" id="scan-only-unclaimed" checked />
+          <span>💎 仅扫描还有未领宝石奖励的目标</span>
+        </label>
+      </div>
+
+      <div class="progress-wrap" id="scan-progress" hidden style="margin-top:12px;">
+        <div class="progress-bar"><i id="scan-progress-fill"></i></div>
+        <div class="progress-row">
+          <span id="scan-progress-text">准备中…</span>
+          <span id="scan-progress-eta" class="muted"></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="scan-kpis" id="scan-kpis" hidden></div>
+
+    <div class="panel">
+      <div class="panel-hd">
+        <div class="tabs" id="scan-filter-tabs">
+          <button class="tab active" data-sf="passed">✅ 仅看能打过（≥阈值）</button>
+          <button class="tab" data-sf="upgrade">🌟 可新突破（高于存档记录）</button>
+          <button class="tab" data-sf="all">全部扫描结果</button>
+          <button class="tab" data-sf="failed">❌ 未达阈值</button>
+        </div>
+        <div class="muted small" id="scan-summary-line"></div>
+      </div>
+
+      <div id="scan-table-wrap">
+        <div class="empty-hint">
+          请先导入你的游戏存档（或切换候选池为全图鉴模板），设置想要的胜率阈值（如 80%），点击上方「🚀 开始扫描当前 Box」。<br>
+          扫描完成后，点击任意一行的「套用并细测」即可带着推荐阵容直接跳回模拟器看详细战报。
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- ==================== 视图 3：地下通道 / 糖果工厂 / 方块首领 阵容推荐 ==================== -->
+  <main class="scan-layout" id="view-farm" hidden>
+    <div class="panel">
+      <div class="panel-hd">
+        <div class="tabs" id="farm-mode-tabs">
+          <button class="tab active" data-fm="underground">⛏️ 地下通道（3 宠爬层）</button>
+          <button class="tab" data-fm="candy">🍬 糖果工厂（6 宠冲层）</button>
+          <button class="tab" data-fm="bloc">🧊 方块首领（10 宠打伤害）</button>
+          <button class="tab" data-fm="tower">🗼 对战塔（整箱推层）</button>
+        </div>
+        <div class="hd-btns">
+          <select id="farm-pool-mode" title="切换推荐使用的精灵池">
+            <option value="box">使用：我的存档盒子</option>
+            <option value="dex-r5">使用：全图鉴 R5</option>
+            <option value="dex-max">使用：全图鉴满配（R5+满味+非神兽闪）</option>
+          </select>
+          <button class="btn ghost small" id="btn-farm-to-advise">🌱 去「推荐养成」分析此模式 →</button>
+          <button class="btn accent" id="btn-run-farm">⚡ 生成推荐阵容</button>
+        </div>
+      </div>
+
+      <!-- 地下通道选项 -->
+      <div class="farm-controls" id="farm-ctrl-underground">
+        <label class="field">
+          <span>地形排班方式</span>
+          <select id="farm-ug-theme"></select>
+        </label>
+        <label class="field">
+          <span>起始层策略</span>
+          <select id="farm-ug-start">
+            <option value="auto-fast" selected>智能选起始层（重传说晶洞+省时，推荐）</option>
+            <option value="auto-max">智能选起始层（纯总产出最大，不计耗时）</option>
+            <option value="150">固定第 150 层起（×1.30 · 10s/层）</option>
+            <option value="100">固定第 100 层起（×1.15 · 25s/层）</option>
+            <option value="75">固定第 75 层起（×1.10 · 30s/层）</option>
+            <option value="50">固定第 50 层起（×1.05 · 35s/层）</option>
+            <option value="25">固定第 25 层起（40s/层）</option>
+            <option value="1">固定第 1 层起（45s/层）</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>每日远征队数（v0.6.0 满额 10 队 · 单次收益 ×1.2 · 最深 1000F）</span>
+          <select id="farm-ug-teams">
+            <option value="remain">🎯 按今日剩余次数排班（读取存档）</option>
+            <option value="10" selected>10 队（v0.6.0 满额每日 · 30 只不重叠）</option>
+            <option value="9">9 队（+1 槽位每日 · 27 只不重叠）</option>
+            <option value="8">8 队（基础每日 · 24 只不重叠）</option>
+            <option value="6">前 6 队（18 只不重叠）</option>
+            <option value="3">前 3 队（9 只不重叠）</option>
+            <option value="1">仅最强 1 队（3 只）</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>已解锁最高起始层（导入存档自动读取）</span>
+          <select id="farm-ug-max-start">
+            <option value="150" selected>已解锁 150 层起</option>
+            <option value="100">已解锁 100 层起</option>
+            <option value="75">已解锁 75 层起</option>
+            <option value="50">已解锁 50 层起</option>
+            <option value="25">已解锁 25 层起</option>
+            <option value="1">仅 1 层起</option>
+          </select>
+        </label>
+      </div>
+      <div class="ug-usage-bar" id="farm-ug-usage-bar">
+        <div class="ug-usage-info" id="farm-ug-status-text">
+          <span class="muted">📅 未导入存档：导入后可自动读取「今日已用 / 在途 / 糖果工厂占用」精灵与今日剩余远征次数。</span>
+        </div>
+        <div class="ug-usage-actions">
+          <label class="chk" title="按游戏 Europe/Paris 日历自动排除存档中今日已派过（under.used）、正在探索在途（under.slots）和正在糖果工厂（candyRun）的精灵">
+            <input type="checkbox" id="farm-ug-exclude-used" checked />
+            <span>排除今日已用 / 在途 / 糖果占用</span>
+          </label>
+          <button class="btn ghost xs" id="btn-ug-use-remain" hidden>🎯 仅排今日剩余</button>
+        </div>
+        <details class="ug-blocked-details" id="farm-ug-blocked-details" hidden>
+          <summary id="farm-ug-blocked-summary">查看今日已占用精灵名单</summary>
+          <div class="ug-blocked-list" id="farm-ug-blocked-list"></div>
+        </details>
+      </div>
+      <div class="progress-wrap" id="farm-progress" hidden style="margin-top:10px;">
+        <div class="progress-bar"><i id="farm-progress-fill"></i></div>
+        <div class="progress-row">
+          <span id="farm-progress-text">正在规划远征队…</span>
+          <button class="btn ghost xs" id="btn-cancel-farm">取消</button>
+        </div>
+      </div>
+
+      <!-- 糖果工厂选项 -->
+      <div class="farm-controls" id="farm-ctrl-candy" hidden>
+        <label class="field">
+          <span>当日工厂主题属性</span>
+          <select id="farm-candy-type"></select>
+        </label>
+        <div class="muted small" style="grid-column: span 2; align-self: center;">
+          说明：每 5 层全员满血并领经验糖果（56 层后数量按 ×1.21 指数递增），每 10 层额外给 5 颗神奇糖果（每日上限 25 颗，50 层拿满）。
+        </div>
+      </div>
+
+      <!-- 方块首领选项 -->
+      <div class="farm-controls" id="farm-ctrl-bloc" hidden>
+        <label class="field">
+          <span>今日方块首领（16 只轮换）</span>
+          <select id="farm-bloc-boss"></select>
+        </label>
+        <label class="field">
+          <span>今日口味偏好</span>
+          <select id="farm-bloc-taste">
+            <option value="all" selected>🌈 周末彩虹全味（最多 5 彩虹方块）</option>
+            <option value="single-avg">平日五味综合均值</option>
+            <option value="atk">🔴 攻击口味（Boss 攻击 +20%）</option>
+            <option value="def">🟡 防御口味（Boss 防御 +20%）</option>
+            <option value="spa">🔵 特攻口味（Boss 特攻 +20%）</option>
+            <option value="spd">🟢 特防口味（Boss 特防 +20%）</option>
+            <option value="spe">🩷 速度口味（Boss 攻速 +20%）</option>
+          </select>
+        </label>
+        <div class="muted small" id="farm-bloc-moves" style="align-self: center;"></div>
+      </div>
+
+      <!-- 对战塔选项 -->
+      <div class="farm-controls" id="farm-ctrl-tower" hidden>
+        <label class="field">
+          <span>周种子模式</span>
+          <select id="farm-tower-week-mode">
+            <option value="week" selected>本周实塔（与游戏当前周主题/守关完全一致）</option>
+            <option value="multi-week">多周随机泛用均值（跨多周主题测综合实力）</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>模拟场次</span>
+          <select id="farm-tower-runs">
+            <option value="15">15 场（极速）</option>
+            <option value="30" selected>30 场（推荐）</option>
+            <option value="60">60 场（精确）</option>
+            <option value="100">100 场（高精）</option>
+          </select>
+        </label>
+        <div class="muted small" style="align-self:center;">
+          1:1 规则：整箱按 6 维总面板降序+物种去重，每层前 6 只 Lv.(敌级-10)+ 存活宠出战，跨层不回血，10F 整数层为开拓头脑 Boss，80/150/200F 给蛋。
+        </div>
+      </div>
+    </div>
+
+    <!-- 自定义精灵模拟层数面板（支持地下通道 3 宠 / 糖果工厂 6 宠） -->
+    <div class="panel" id="farm-custom-panel">
+      <div class="panel-hd">
+        <div>
+          <h2>🧪 自定义精灵模拟层数 <span class="tag gem-tag" id="custom-mode-badge">地下通道 · 最多 3 只</span></h2>
+          <div class="muted small" style="margin-top:2px;">自由选任意精灵（盒子或全图鉴），点槽位「编辑」可自由调 Rank / 闪光 / 口味 / 禁招，跑 100～1000 场测真实中位数与均层。</div>
+        </div>
+        <div class="hd-btns">
+          <button class="btn ghost small" id="btn-custom-max-taste" title="给当前自定义队伍全员一键套用主攻+20% / 废攻-20%">🍬 全员主攻+20%</button>
+          <button class="btn ghost small" id="btn-custom-max-r5" title="将当前自定义队伍设为 Lv.100 R5（非神兽闪）">💎 全员满配R5</button>
+          <button class="btn ghost small" id="btn-custom-clear">清空</button>
+          <button class="btn ghost small" id="btn-cancel-custom" hidden>取消</button>
+          <button class="btn primary" id="btn-run-custom-floor">▶ 开始模拟层数</button>
+        </div>
+      </div>
+
+      <div class="farm-controls" id="custom-ctrl-row" style="margin-bottom:10px;">
+        <label class="field" id="custom-ug-theme-wrap">
+          <span>模拟地形</span>
+          <select id="custom-ug-theme"></select>
+        </label>
+        <label class="field" id="custom-ug-start-wrap">
+          <span>起始层</span>
+          <select id="custom-ug-start">
+            <option value="150" selected>第 150 层起（×1.30）</option>
+            <option value="100">第 100 层起（×1.15）</option>
+            <option value="75">第 75 层起（×1.10）</option>
+            <option value="50">第 50 层起（×1.05）</option>
+            <option value="25">第 25 层起</option>
+            <option value="1">第 1 层起</option>
+          </select>
+        </label>
+        <label class="field" id="custom-candy-type-wrap" hidden>
+          <span>模拟属性日</span>
+          <select id="custom-candy-type"></select>
+        </label>
+        <label class="field" id="custom-tower-week-wrap" hidden>
+          <span>对战塔周种子</span>
+          <select id="custom-tower-week-mode">
+            <option value="week" selected>本周实塔</option>
+            <option value="multi-week">多周随机均值</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>模拟场次</span>
+          <select id="custom-runs">
+            <option value="100">100 场（极速）</option>
+            <option value="200" selected>200 场（推荐）</option>
+            <option value="500">500 场（精确）</option>
+            <option value="1000">1000 场（高精）</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="custom-team-slots" id="farm-custom-slots"></div>
+
+      <div class="custom-picker-bar">
+        <select id="custom-picker-src">
+          <option value="dex-max">添加来源：全图鉴满配（R5+满味+非神兽闪）</option>
+          <option value="box">添加来源：我的存档盒子</option>
+          <option value="dex-r5">添加来源：全图鉴（Lv100 R5）</option>
+          <option value="dex-r0">添加来源：全图鉴（Lv100 R0）</option>
+        </select>
+        <input type="search" id="custom-mon-search" placeholder="输入宝可梦名 / 编号 / 属性搜索添加（如：焰白、巨金怪、骑拉帝纳、阿尔宙斯）…" />
+      </div>
+      <div class="custom-suggest-grid" id="custom-mon-suggest"></div>
+
+      <div class="progress-wrap" id="custom-progress" hidden style="margin-top:10px;">
+        <div class="progress-bar"><i id="custom-progress-fill"></i></div>
+        <div class="progress-row">
+          <span id="custom-progress-text">模拟中…</span>
+          <span class="muted small" id="custom-progress-eta"></span>
+        </div>
+      </div>
+
+      <div id="farm-custom-result" style="margin-top:12px;"></div>
+    </div>
+
+    <div id="farm-result-wrap">
+      <div class="panel">
+        <div class="empty-hint">选择玩法参数后点击右上角「⚡ 生成推荐阵容」，将基于 1:1 真实战斗规则从你的盒子（或全图鉴模板）中算出最佳阵容与预期层数/奖励。</div>
+      </div>
+    </div>
+  </main>
+
+  <!-- ==================== 视图 4：推荐养成（闪光 / 进阶 / 喂口味 ROI） ==================== -->
+  <main class="scan-layout" id="view-advise" hidden>
+    <div class="panel">
+      <div class="panel-hd">
+        <div>
+          <h2>🌱 推荐养成（闪光 / Rank 进阶 / 喂口味 ROI 评估）</h2>
+          <div class="muted small" style="margin-top:2px;">采用同随机种子对照模拟，逐一量化「补闪光 (+10%) / 升下一阶 Rank (×1.15) / 喂满最优口味」对指定目标的真实增量。</div>
+        </div>
+        <div class="hd-btns">
+          <button class="btn ghost" id="btn-cancel-advise" hidden>取消</button>
+          <button class="btn accent" id="btn-run-advise">🚀 计算最优养成方案</button>
+        </div>
+      </div>
+
+      <div class="advise-goal-tabs" id="advise-goal-tabs">
+        <button class="kind-btn active" data-goal="elite-boss">⚔️ 精英神兽胜率</button>
+        <button class="kind-btn" data-goal="elite-league">🏆 精英联盟胜率</button>
+        <button class="kind-btn" data-goal="underground">⛏️ 地下通道层数</button>
+        <button class="kind-btn" data-goal="candy">🍬 糖果工厂奖励</button>
+        <button class="kind-btn" data-goal="bloc">🧊 方块首领奖励</button>
+        <button class="kind-btn" data-goal="tower">🗼 对战塔层数</button>
+      </div>
+
+      <div class="farm-controls" id="advise-sub-controls" style="margin-top:10px;"></div>
+
+      <div class="progress-wrap" id="advise-progress" hidden style="margin-top:12px;">
+        <div class="progress-bar"><i id="advise-progress-fill"></i></div>
+        <div class="progress-row">
+          <span id="advise-progress-text">计算中…</span>
+          <span class="muted">同种子精准对照中</span>
+        </div>
+      </div>
+    </div>
+
+    <div id="advise-result-wrap">
+      <div class="panel">
+        <div class="empty-hint">
+          导入存档后，选择你最想提升的目标（如卡关的精英神兽、精英联盟、地下通道层数、糖果工厂或方块首领），点击「🚀 计算最优养成方案」，即可同时看到：<br>
+          <b>✨ 最值得刷闪/孵闪的精灵</b> · <b>💎 最值得用宝石进阶（含总提升 &amp; 每颗宝石性价比）</b> · <b>🍬 最值得喂什么颜色 Pokébloc 口味</b>。
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- 导入存档弹窗 -->
+  <div class="modal-backdrop" id="import-modal" hidden>
+    <div class="modal">
+      <div class="modal-hd">
+        <h3>导入 Poké'Catch 游戏存档（纯本地解析，不上传）</h3>
+        <button class="icon-btn" id="btn-close-import">✕</button>
+      </div>
+      <div class="modal-bd">
+        <div class="guide-box">
+          <b>✨ 最省事方法（推荐：2 秒搞定，以后刷新自动记忆不丢失）：</b>
+          <ol>
+            <li>
+              把下面这个蓝色按钮<b>直接拖到浏览器书签栏</b>（纯只读，平时不运行、零插件）：
+              <div style="margin:6px 0;">
+                <a class="btn primary small" id="bookmarklet-link" style="display:inline-block;text-decoration:none;" href="javascript:(()=>{const s=localStorage.getItem('gachamon-save-v1');if(!s){alert('请在 pokecatch-online.app 游戏页点击此书签');return;}navigator.clipboard.writeText(s).then(()=>alert('✅ 存档已复制！切回模拟器直接按 Ctrl+V 即可导入')).catch(()=>prompt('按 Ctrl+C 复制存档：',s));})()">📋 复制PC存档（拖我到书签栏）</a>
+                <button class="btn ghost xs" id="btn-copy-bookmarklet" style="margin-left:6px;">复制书签代码</button>
+              </div>
+            </li>
+            <li>以后想更新数据时：在游戏页点一下书签栏里的 <b>「📋 复制PC存档」</b>；</li>
+            <li>切回本模拟器，直接按 <code>Ctrl+V</code>（或点顶部「📋 一键剪贴板导入」）即自动完成更新；<b>本页已开启本地自动记忆，刷新页面不会丢失存档</b>。</li>
+          </ol>
+          <details style="margin-top:6px;">
+            <summary class="muted small" style="cursor:pointer;">备用方法：F12 控制台手动复制</summary>
+            <div class="muted small" style="margin-top:4px;">在游戏页按 <code>F12</code> → Console 输入 <code>copy(localStorage.getItem('gachamon-save-v1'))</code> 回车，回到本页按 <code>Ctrl+V</code>。</div>
+          </details>
+        </div>
+        <div class="file-drop" id="file-drop">
+          <input type="file" id="save-file-input" accept=".json,.txt,application/json" />
+          <span>点击选择存档文件，或直接将 <code>.json</code> 文件拖拽到这里</span>
+        </div>
+        <textarea id="save-textarea" rows="7" placeholder='在此粘贴 gachamon-save-v1 的 JSON 文本（支持 fmt:2 压缩格式与旧格式）…'></textarea>
+        <div class="modal-err" id="import-err" hidden></div>
+      </div>
+      <div class="modal-ft">
+        <button class="btn ghost" id="btn-load-demo">载入示例 60 宠测试盒子</button>
+        <div class="grow"></div>
+        <button class="btn ghost" id="btn-cancel-import">取消</button>
+        <button class="btn primary" id="btn-confirm-import">解析并导入</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 单槽详细配置弹窗 -->
+  <div class="modal-backdrop" id="edit-modal" hidden>
+    <div class="modal">
+      <div class="modal-hd">
+        <h3 id="edit-title">编辑宝可梦参数</h3>
+        <button class="icon-btn" id="btn-close-edit">✕</button>
+      </div>
+      <div class="modal-bd" id="edit-body"></div>
+      <div class="modal-ft">
+        <button class="btn danger ghost" id="btn-edit-remove">移出阵容</button>
+        <div class="grow"></div>
+        <button class="btn ghost" id="btn-cancel-edit">取消</button>
+        <button class="btn primary" id="btn-save-edit">保存修改</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+/*__INLINE_DATA__*/
+  </script>
+  <script>
+/*__INLINE_ENGINE__*/
+  </script>
+  <script>
+/*__INLINE_MODES__*/
+  </script>
+  <script>
+/*__INLINE_ADVISOR__*/
+  </script>
+  <script>
+/*__INLINE_APP__*/
+  </script>
+</body>
+</html>

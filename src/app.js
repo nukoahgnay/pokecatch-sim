@@ -1,0 +1,3311 @@
+(() => {
+  'use strict';
+
+  const DATA = window.PC_GAME_DATA;
+  const EngineMod = window.PCBossEngine;
+  const engine = EngineMod.createEngine(DATA);
+  const modes = window.PCModes.createModes(engine);
+  const advisor = window.PCAdvisor.createAdvisor(engine, modes);
+  const DEX = DATA.pokedex;
+  const MOVES = DATA.moves;
+  const TYPES = DATA.types;
+  const C = DATA.config;
+  const LEAGUES = DATA.leagues || [];
+
+  const TIER_ROMAN = ['', 'I', 'II', 'III', 'IV', 'V', '✦'];
+  const STAT_LABELS = { atk: '攻击', def: '防御', spa: '特攻', spd: '特防', spe: '速度' };
+  const REGION_NAMES = Object.fromEntries((DATA.regions || []).filter((r) => r.key).map((r) => [r.key, r.name]));
+
+  const state = {
+    view: 'sim',          // 'sim' | 'scan' | 'farm' | 'advise'
+    save: null,
+    box: [],
+    lvMode: 'rank100',    // 'rank100'（已转生R1+按100级）| 'all100'（全盒子按100级）| 'real'（严格实时等级）
+    shinyMode: 'auto',    // 'auto'（按存档地区异色图鉴 0~+20%）| 'max20'（拉满 +20%）| 'legacy10'（固定 +10%）
+    targetKindFilter: 'all', // 'all' | 'boss' | 'league'
+    targetGemFilter: 'all',  // 'all' | 传说宝石属性 key
+    targetOnlyUnlocked: false,
+    targetOnlyUnclaimed: true,
+    region: 'all',
+    bossSearch: '',
+    targetKind: 'boss',   // 'boss' | 'league'
+    targetKey: DATA.bosses.find((b) => b.key === '150:150')?.key || DATA.bosses[0].key,
+    eliteTier: 5,         // 0=普通(仅神兽), 1..5=精英I..V
+    weather: '',
+    isNight: false,
+    autoSwitch: true,
+    runs: 500,
+    team: [],
+    pickerTab: 'box',
+    pickerSearch: '',
+    pickerSort: 'boss',
+    shinyOnly: false,
+    noLegend: false,
+    includeAway: true,
+    autoPoolMode: 'box',
+    autoRunning: false,
+    autoCancelled: false,
+    lastSim: null,
+    lastAuto: null,
+    editSlotIdx: -1,
+    editTarget: 'sim',    // 'sim' | 'custom-ug' | 'custom-candy'
+    scoreCacheKey: '',
+    scoreCache: new Map(),
+
+    // Box 全量扫描状态
+    scanThreshold: 80,    // 1..100
+    scanTargetTier: 'max',
+    scanScope: 'all',
+    scanRegion: 'all',
+    scanGemFilter: 'all',
+    scanOnlyUnlocked: true,
+    scanOnlyUnclaimed: true,
+    scanSkippedLocked: 0,
+    scanSkippedClaimed: 0,
+    scanVerifyRuns: 150,
+    scanFilter: 'passed', // 'passed' | 'upgrade' | 'all' | 'failed'
+    scanRunning: false,
+    scanCancelled: false,
+    scanResults: [],
+    scanStartAt: 0,
+
+    // 视图 3：地下通道 / 糖果工厂 / 方块首领
+    farmMode: 'underground', // 'underground' | 'candy' | 'bloc'
+    farmUgTheme: 'all',
+    farmUgStart: 'auto-fast',
+    farmUgMaxStart: 150,
+    farmUgTeams: 10,
+    farmUgExcludeUsed: true,
+    farmRunning: false,
+    farmCancelled: false,
+    farmCandyType: 'all',
+    farmBlocBoss: 'all',
+    farmBlocTaste: 'all',
+    farmTowerWeekMode: 'week',
+    farmTowerRuns: 30,
+    lastFarmUgTeams: [],
+    lastFarmCandyMons: [],
+    lastFarmTowerRoster: [],
+
+    // 自定义精灵模拟层数
+    customUgTheme: 'flooded',
+    customUgStart: 150,
+    customCandyType: 'all',
+    customTowerWeekMode: 'week',
+    customRuns: 200,
+    customPickerSrc: 'dex-max',
+    customSearch: '',
+    customUgTeam: [],
+    customCandyTeam: [],
+    customTowerTeam: [],
+    customRunning: false,
+    customCancelled: false,
+    lastCustomResult: null,
+
+    // 视图 4：推荐养成
+    adviseGoal: 'elite-boss',
+    adviseBossKey: DATA.bosses.find((b) => b.key === '150:150')?.key || DATA.bosses[0].key,
+    adviseLeagueKey: (DATA.leagues || [])[0]?.key || 'league:kanto',
+    adviseTier: 3,
+    adviseUgTheme: 'all',
+    adviseUgStart: 100,
+    adviseCandyType: 'all',
+    adviseBlocBoss: 'all',
+    adviseBlocTaste: 'all',
+    adviseTowerWeekMode: 'week',
+    adviseRankSort: 'total', // 'total' | 'roi'
+    adviseRunning: false,
+    adviseCancelled: false,
+    lastAdvise: null,
+  };
+
+  /* ---------------- 常用 DOM 工具 ---------------- */
+
+  const $ = (sel) => document.querySelector(sel);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  function currentBoss() {
+    return DATA.bosses.find((b) => b.key === state.targetKey) || DATA.bosses[0];
+  }
+  function currentLeague() {
+    return LEAGUES.find((l) => l.key === state.targetKey) || LEAGUES[0];
+  }
+  function isLeagueMode() {
+    return state.targetKind === 'league';
+  }
+
+  function typeChipHtml(typeKey) {
+    const info = TYPES[typeKey] || { name: typeKey, color: '#666' };
+    return `<span class="type-chip" style="background:${info.color}">${esc(info.name)}</span>`;
+  }
+
+  function wrClass(wr) {
+    if (wr >= 0.9) return 'hi';
+    if (wr >= 0.6) return 'mid';
+    if (wr >= 0.3) return 'low';
+    return 'bad';
+  }
+
+  function tierLabel(tier) {
+    if (tier < 0) return '未达标';
+    if (tier === 0) return '普通';
+    return '精英 ' + TIER_ROMAN[tier];
+  }
+
+  function cloneMon(m, uidOverride) {
+    return {
+      uid: uidOverride || m.uid || ('m_' + Math.random().toString(36).slice(2, 9)),
+      id: m.id,
+      level: m.level ?? 100,
+      _origLevel: m._origLevel,
+      shiny: !!m.shiny,
+      rank: engine.rankOf(m),
+      taste: m.taste ? JSON.parse(JSON.stringify(m.taste)) : null,
+      ban: Array.isArray(m.ban) && m.ban.length ? [...m.ban] : null,
+      _source: m._source || 'manual',
+    };
+  }
+
+  function applyLvPolicy(m) {
+    if (!m) return m;
+    const orig = m.level ?? 100;
+    if (state.lvMode === 'all100' && orig < 100) {
+      return { ...m, level: 100, _origLevel: orig };
+    }
+    if (state.lvMode === 'rank100' && engine.rankOf(m) > 0 && orig < 100) {
+      return { ...m, level: 100, _origLevel: orig };
+    }
+    return { ...m, _origLevel: undefined };
+  }
+
+  function effectiveBox() {
+    return state.box.map(applyLvPolicy);
+  }
+
+  function lvBadgeText(m) {
+    return m._origLevel != null && m._origLevel < m.level
+      ? `Lv.${m.level}(原${m._origLevel})`
+      : `Lv.${m.level}`;
+  }
+
+  /* ---------------- 视图切换 ---------------- */
+
+  function switchView(view) {
+    state.view = view;
+    $('#view-sim').hidden = view !== 'sim';
+    $('#view-scan').hidden = view !== 'scan';
+    $('#view-farm').hidden = view !== 'farm';
+    $('#view-advise').hidden = view !== 'advise';
+    $('#main-nav').querySelectorAll('.nav-tab').forEach((b) => {
+      b.classList.toggle('active', b.dataset.view === view);
+    });
+  }
+
+  /* ---------------- 目标列表（神兽 + 精英联盟）与环境 ---------------- */
+
+  function renderRegionTabs() {
+    const regs = [{ key: 'all', name: '全部' }, ...DATA.regions.filter((r) => r.key && DATA.bosses.some((b) => b.region === r.key))];
+    $('#region-tabs').innerHTML = regs
+      .map((r) => `<button class="reg-btn ${state.region === r.key ? 'active' : ''}" data-reg="${r.key}">${esc(r.name)}</button>`)
+      .join('');
+    $('#region-tabs').querySelectorAll('.reg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.region = btn.dataset.reg;
+        renderRegionTabs();
+        renderTargetList();
+      });
+    });
+  }
+
+  function renderWeatherSelect() {
+    const opts = [
+      '<option value="">晴朗 / 无天气加成</option>',
+      ...Object.values(DATA.weather).map((w) => {
+        const effs = Object.entries(w.damage || {}).map(([t, m]) => `${TYPES[t]?.name || t}×${m}`).join(' ');
+        return `<option value="${w.key}">${esc(w.icon)} ${esc(w.name)}${effs ? `（${effs}）` : ''}</option>`;
+      }),
+    ];
+    $('#env-weather').innerHTML = opts.join('');
+  }
+
+  function syncTargetDefaults() {
+    if (isLeagueMode()) {
+      if (state.eliteTier === 0 || state.eliteTier === 6) state.eliteTier = 5;
+      $('#field-weather').hidden = true;
+      $('#field-autoswitch').hidden = false;
+      $('#env-autoswitch').value = state.autoSwitch ? '1' : '0';
+      $('#env-night').value = state.isNight ? '1' : '0';
+    } else {
+      const boss = currentBoss();
+      if (boss.noElite && state.eliteTier > 0) state.eliteTier = 0;
+      state.weather = boss.weather || '';
+      state.isNight = boss.when === 'night' || !!boss.moon;
+      $('#field-weather').hidden = false;
+      $('#field-autoswitch').hidden = true;
+      $('#env-weather').value = state.weather;
+      $('#env-night').value = state.isNight ? '1' : '0';
+    }
+    renderTierBar();
+    renderTargetDetail();
+    renderTeamSlots();
+    invalidateScoreCache();
+    renderPicker();
+  }
+
+  function renderTargetList() {
+    const q = state.bossSearch.trim().toLowerCase();
+    const kf = state.targetKindFilter;
+    const eliteProg = state.save?.elite || {};
+    const leagueProg = state.save?.eliteLeague || {};
+    const hasRealSave = !!(state.save?.raw?.dex || state.save?.raw?.adv);
+    const gemF = state.targetGemFilter;
+    const onlyUnl = state.targetOnlyUnlocked && hasRealSave;
+    const onlyUnclaimed = state.targetOnlyUnclaimed && hasRealSave;
+    const items = [];
+
+    if (kf === 'all' || kf === 'league') {
+      for (const lg of LEAGUES) {
+        if (state.region !== 'all' && lg.region !== state.region) continue;
+        const lgGems = engine.leagueEliteGemTypes(lg);
+        if (gemF !== 'all' && !lgGems.includes(gemF)) continue;
+        const unlocked = engine.isLeagueEliteUnlocked(lg, state.save);
+        if (onlyUnl && !unlocked) continue;
+        const remTiers = hasRealSave ? engine.leagueUnclaimedGemTiers(lg, state.save) : [];
+        if (onlyUnclaimed && !remTiers.length) continue;
+        if (q) {
+          const hit = lg.name.toLowerCase().includes(q) ||
+            lg.members.some((m) => m.leader.toLowerCase().includes(q));
+          if (!hit) continue;
+        }
+        const cleared = leagueProg[lg.region]?.t || 0;
+        const active = state.targetKind === 'league' && state.targetKey === lg.key;
+        const lockTag = hasRealSave && !unlocked ? '<span class="tag locked-tag" title="该地区尚未通关联盟，精英模式未解锁">🔒</span>' : '';
+        const remTag = hasRealSave
+          ? (remTiers.length
+              ? `<span class="tag new-clear" title="尚未领取的精英联盟自选传说宝石阶数">💎可领 E${remTiers.map((t) => TIER_ROMAN[t]).join('/')}</span>`
+              : '<span class="tag">✓已领完</span>')
+          : '';
+        items.push(`
+          <button class="boss-item ${active ? 'active' : ''}" data-kind="league" data-key="${lg.key}">
+            <div class="boss-item-main">
+              <div class="boss-item-name">🏆 ${esc(lg.name)}</div>
+              <div class="boss-item-sub">
+                <span>${lg.members.map((m) => m.leader).join(' → ')}</span>
+              </div>
+            </div>
+            <div class="boss-item-right">
+              ${lockTag}
+              ${remTag}
+              ${cleared ? `<span class="tag rank">E${TIER_ROMAN[cleared]}</span>` : ''}
+              <span class="tag league-tag">${lg.members.length}连战</span>
+            </div>
+          </button>
+        `);
+      }
+    }
+
+    if (kf === 'all' || kf === 'boss') {
+      for (const b of DATA.bosses) {
+        if (state.region !== 'all' && b.region !== state.region) continue;
+        const bGem = engine.bossEliteGemType(b);
+        if (gemF !== 'all' && bGem !== gemF) continue;
+        const unlocked = engine.isBossEliteUnlocked(b, state.save);
+        if (onlyUnl && !unlocked) continue;
+        const remList = hasRealSave ? engine.bossUnclaimedGemTiers(b, state.save, true) : [];
+        if (onlyUnclaimed && !remList.length) continue;
+        if (q) {
+          const hit = b.name.toLowerCase().includes(q) ||
+            b.zoneName.toLowerCase().includes(q) ||
+            String(b.foeId).includes(q);
+          if (!hit) continue;
+        }
+        const spec = DEX[b.foeId];
+        const cleared = engine.bossEliteCleared(b.zoneId, state.save);
+        const chromaSt = engine.bossChromaStatus(b.zoneId, state.save);
+        const flags = [];
+        if (b.mega) flags.push('💎周二超级(蛋白石)');
+        if (b.roam) flags.push('游走');
+        if (b.wb) flags.push('世界首领');
+        if (b.when === 'night' || b.moon) flags.push('🌙');
+        if (b.weather && DATA.weather[b.weather]) flags.push(DATA.weather[b.weather].icon);
+        if (bGem) flags.push(`💎${TYPES[bGem]?.name || bGem}`);
+        const active = state.targetKind === 'boss' && state.targetKey === b.key;
+        const lockTag = hasRealSave && !b.noElite && !b.wb && !unlocked
+          ? '<span class="tag locked-tag" title="尚未捕获该神兽，精英模式未解锁">🔒</span>'
+          : '';
+        const remTag = (hasRealSave && bGem)
+          ? (remList.length
+              ? `<span class="tag new-clear" title="尚未领取的主属性传说宝石阶数">💎可领 ${remList.map((x) => 'E' + TIER_ROMAN[x.tier]).join('/')}</span>`
+              : '<span class="tag">✓已领完</span>')
+          : '';
+        const progTag = chromaSt === 2
+          ? '<span class="tag shiny" title="已捕获该区异色传说">✦已抓</span>'
+          : chromaSt === 1
+            ? '<span class="tag new-clear" title="已通过 ✦ 异色挑战">✦已过</span>'
+            : cleared > 0
+              ? `<span class="tag rank">E${TIER_ROMAN[cleared]}</span>`
+              : '';
+        items.push(`
+          <button class="boss-item ${active ? 'active' : ''}" data-kind="boss" data-key="${b.key}">
+            <div class="boss-item-main">
+              <div class="boss-item-name">${esc(b.name)}</div>
+              <div class="boss-item-sub">
+                <span>${esc(b.zoneName)}</span>
+                ${flags.length ? `<span>${flags.join(' ')}</span>` : ''}
+              </div>
+            </div>
+            <div class="boss-item-right">
+              ${lockTag}
+              ${remTag}
+              ${progTag}
+              ${spec ? spec.types.map(typeChipHtml).join('') : ''}
+            </div>
+          </button>
+        `);
+      }
+    }
+
+    $('#boss-count').textContent = `${items.length} 个`;
+    $('#boss-list').innerHTML = items.join('') || '<div class="empty-hint">无匹配目标</div>';
+
+    $('#boss-list').querySelectorAll('.boss-item').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.targetKind = btn.dataset.kind;
+        state.targetKey = btn.dataset.key;
+        state.lastSim = null;
+        state.lastAuto = null;
+        renderTargetList();
+        syncTargetDefaults();
+        renderSimResult();
+        renderAutoResults();
+      });
+    });
+  }
+
+  function renderTierBar() {
+    const isLg = isLeagueMode();
+    const boss = isLg ? null : currentBoss();
+    $('#tier-bar').querySelectorAll('.tier-btn').forEach((btn) => {
+      const t = Number(btn.dataset.tier);
+      btn.disabled = isLg ? (t === 0 || t === 6) : (boss.noElite && t > 0);
+      btn.classList.toggle('active', state.eliteTier === t);
+    });
+  }
+
+  function renderTargetDetail() {
+    if (isLeagueMode()) {
+      const lg = currentLeague();
+      const tier = Math.max(1, state.eliteTier);
+      const resistPct = Math.round((C.ELITE.RESIST[tier] ?? 1) * 100) + '%';
+      const memRows = lg.members.map((m, idx) => {
+        const cfg = engine.getLeagueMemberConfig(m, tier, state.isNight);
+        const monNames = cfg.enemyMons.map((em) => DEX[em.id]?.name || em.id).join('、');
+        return `
+          <div class="lg-mem-row">
+            <div class="lg-mem-hd">
+              <span><b>${idx + 1}. ${esc(m.leader)}</b> ${m.champion ? '<span class="tag shiny">冠军</span>' : ''} ${m.type ? typeChipHtml(m.type) : ''}</span>
+              <span class="muted">伤害×${cfg.enemyDamageMult.toFixed(2)} · 血量 ${cfg.totalHp.toLocaleString()}</span>
+            </div>
+            <div class="lg-mem-team">${esc(monNames)}</div>
+          </div>
+        `;
+      }).join('');
+
+      $('#boss-detail').innerHTML = `
+        <div class="boss-card-hd">
+          <div>
+            <b>🏆 ${esc(lg.name)}</b> <span class="tag shiny">精英 ${TIER_ROMAN[tier]}</span>
+          </div>
+          <span class="muted">1v1 连战</span>
+        </div>
+        <div class="kv-grid">
+          <div class="kv"><span>敌方练度</span><b>Lv.100 · R${tier}</b></div>
+          <div class="kv"><span>异常命中率</span><b>${resistPct}</b></div>
+          <div class="kv"><span>战间回复</span><b>每战前满血</b></div>
+          <div class="kv"><span>队伍规则</span><b>禁重复 · 不限神兽</b></div>
+          <div class="kv" style="grid-column:1/-1;"><span>💎 可自选传说宝石</span><b>${engine.leagueEliteGemTypes(lg).map((t) => TYPES[t]?.name || t).join(' / ')}</b></div>
+        </div>
+        <div class="league-members">${memRows}</div>
+      `;
+      return;
+    }
+
+    const boss = currentBoss();
+    const spec = DEX[boss.foeId];
+    const cfg = engine.getBossConfig(boss, state.eliteTier, state.team);
+    const tLabel = state.eliteTier === 6 ? '精英 ✦（异色）' : (state.eliteTier ? `精英 ${TIER_ROMAN[state.eliteTier]}` : '普通传说战');
+    const burstName = boss.burst ? (MOVES[boss.burst]?.name || boss.burst) : '自动最强技';
+    const counterName = boss.counter ? (MOVES[boss.counter]?.name || boss.counter) : '本系中位技';
+    const resistPct = cfg.elite ? Math.round((C.ELITE.RESIST[cfg.elite] ?? 1) * 100) + '%' : '100%';
+    const hurtDiv = cfg.elite ? (C.ELITE.HURT[cfg.elite] ?? DATA.status.bossStatus.HURT) : DATA.status.bossStatus.HURT;
+    const curCleared = engine.bossEliteCleared(boss.zoneId, state.save);
+    const oldCleared = engine.bossEliteLegacyCleared(boss.zoneId, state.save);
+    const chromaSt = engine.bossChromaStatus(boss.zoneId, state.save);
+    const progText = !state.save
+      ? ''
+      : (chromaSt === 2 ? '✦ 已捕获异色' : chromaSt === 1 ? '✦ 已通关（待捕捉）' : curCleared > 0 ? `当前 E${TIER_ROMAN[curCleared]}` : '当前未重打（E0）')
+        + (oldCleared > curCleared ? ` · 旧版历史 E${TIER_ROMAN[oldCleared]}` : '');
+    const gem1 = engine.bossEliteGemType(boss, 1);
+    const gem3 = engine.bossEliteGemType(boss, 3);
+    const unclaimedPrim = state.save ? engine.bossUnclaimedGemTiers(boss, state.save, true) : [];
+    const unclaimedAll = state.save ? engine.bossUnclaimedGemTiers(boss, state.save, false) : [];
+    const unclaimedSec = unclaimedAll.filter((x) => x.isSecondary);
+    const unclaimedHint = !state.save || !gem1
+      ? ''
+      : (unclaimedPrim.length
+          ? ` · 还可领：${unclaimedPrim.map((x) => 'E' + TIER_ROMAN[x.tier]).join('/')}`
+          : ' · 主属性宝石已领完')
+        + (unclaimedSec.length ? `（另 E3 可领副属性${TYPES[unclaimedSec[0].type]?.name || unclaimedSec[0].type}）` : '');
+    const gemLabel = boss.mega
+      ? `${(DEX[boss.foeId]?.types || []).map((t) => TYPES[t]?.name || t).join('/')}蛋白石（周二超级团战，非传说宝石）`
+      : gem1
+        ? `${TYPES[gem1]?.name || gem1}传说宝石（主属性）${unclaimedHint}`
+        : '';
+
+    $('#boss-detail').innerHTML = `
+      <div class="boss-card-hd">
+        <div>
+          <b>${esc(boss.name)}</b> <span class="tag ${state.eliteTier ? 'shiny' : ''}">${tLabel}</span>
+          <div style="margin-top:4px;display:flex;gap:4px;">${spec.types.map(typeChipHtml).join('')}</div>
+        </div>
+        <div style="text-align:right;">
+          <div class="muted" style="font-size:10.5px;">实战总血量</div>
+          <div class="boss-hp">${cfg.bossHp.toLocaleString()}</div>
+        </div>
+      </div>
+      <div class="stat-mini">
+        <div><small>HP</small><b>${cfg.bossStats.hp}</b></div>
+        <div><small>攻击</small><b>${cfg.bossStats.atk}</b></div>
+        <div><small>防御</small><b>${cfg.bossStats.def}</b></div>
+        <div><small>特攻</small><b>${cfg.bossStats.spa}</b></div>
+        <div><small>特防</small><b>${cfg.bossStats.spd}</b></div>
+        <div><small>速度</small><b>${cfg.bossStats.spe}</b></div>
+      </div>
+      <div class="kv-grid">
+        <div class="kv"><span>等级 / Rank</span><b>Lv.${cfg.zoneLevel} · R${cfg.elite}${cfg.chroma ? '★' : ''}</b></div>
+        <div class="kv"><span>伤害倍率</span><b>×${cfg.enemyPower.toFixed(3)}</b></div>
+        <div class="kv"><span>异常命中率</span><b>${resistPct}</b></div>
+        <div class="kv"><span>灼毒单跳</span><b>HP/${hurtDiv} (${Math.floor(cfg.bossHp / hurtDiv)})</b></div>
+        <div class="kv"><span>反击技能</span><b>${esc(counterName)}</b></div>
+        <div class="kv"><span>满怒爆发</span><b>${esc(burstName)}</b></div>
+        ${state.eliteTier === 0
+          ? `<div class="kv" style="grid-column:1/-1;"><span>普通气场 Aura（受非闪高Rank影响）</span><b>×${cfg.aura.toFixed(3)}</b></div>`
+          : `<div class="kv" style="grid-column:1/-1;"><span>精英规则（v0.6.0）</span><b>限 ${C.ELITE.LEGENDS} 神兽 / 1 Mega · 超阶按 1/10 计</b></div>`
+        }
+        ${gemLabel
+          ? `<div class="kv" style="grid-column:1/-1;"><span>💎 精英首通奖励宝石</span><b>${esc(gemLabel)}</b></div>`
+          : ''
+        }
+        ${progText && !boss.noElite
+          ? `<div class="kv" style="grid-column:1/-1;"><span>📌 存档进度（v0.6.0 重置后）</span><b>${esc(progText)}</b></div>`
+          : ''
+        }
+      </div>
+    `;
+  }
+
+  /* ---------------- 阵容 6 槽渲染 ---------------- */
+
+  function renderTeamSlots() {
+    const isLg = isLeagueMode();
+    const check = engine.validateTeam(state.team, state.eliteTier, isLg ? 'league' : 'boss');
+    const ruleHint = (isLg || state.eliteTier)
+      ? ` · 神兽 ${check.legends}/${C.ELITE.LEGENDS} · Mega ${check.megas}/1`
+      : (check.megas ? ` · Mega ${check.megas}/1` : '');
+    $('#team-meta').textContent = `（${state.team.length} / ${C.TEAM_SIZE}${ruleHint}）`;
+
+    const warnEl = $('#team-warn');
+    if (state.team.length && !check.ok) {
+      warnEl.hidden = false;
+      warnEl.innerHTML = '⚠️ <b>规则冲突：</b>' + check.errors.map(esc).join('；');
+    } else {
+      warnEl.hidden = true;
+    }
+
+    const boss = isLg ? null : currentBoss();
+    const html = [];
+    for (let i = 0; i < C.TEAM_SIZE; i++) {
+      const m = state.team[i];
+      if (!m) {
+        html.push(`<div class="slot-card empty">槽位 ${i + 1}<br><span style="font-size:11px;opacity:.7;">从下方点击添加</span></div>`);
+        continue;
+      }
+      const spec = DEX[m.id];
+      let subLine = '';
+      if (isLg) {
+        const sc = getCachedScore(m);
+        subLine = `联盟均势比：${sc.avgRatio.toFixed(2)}×`;
+      } else {
+        const sc = engine.scoreMonAgainstBoss(m, boss, {
+          eliteTier: state.eliteTier,
+          isNight: state.isNight,
+          weather: state.weather || null,
+        });
+        const bestMv = sc.bestMoveKey ? MOVES[sc.bestMoveKey]?.name : '—';
+        const stMv = sc.statusMoveKey ? MOVES[sc.statusMoveKey]?.name : null;
+        subLine = `主攻：${bestMv}${stMv ? ` · ${stMv}` : ''}`;
+      }
+      html.push(`
+        <div class="slot-card ${spec.legend ? 'legend' : ''}">
+          <div>
+            <div class="slot-top">
+              <div class="slot-name">${esc(spec.name)}</div>
+              <button class="slot-rm" data-rm="${i}" title="移出">✕</button>
+            </div>
+            <div class="slot-tags" style="margin-top:4px;">
+              ${spec.types.map(typeChipHtml).join('')}
+              <span class="tag">${esc(lvBadgeText(m))}</span>
+              <span class="tag rank">R${engine.rankOf(m)}</span>
+              ${m.shiny ? '<span class="tag shiny">★闪</span>' : ''}
+              ${spec.legend ? '<span class="tag legend">神兽</span>' : ''}
+              ${m.ban?.length ? `<span class="tag ban">禁${m.ban.length}招</span>` : ''}
+            </div>
+            <div class="slot-meta" style="margin-top:5px;">
+              <div>味：${esc(engine.tasteSummary(m.taste))}</div>
+              <div>${esc(subLine)}</div>
+            </div>
+          </div>
+          <button class="slot-edit-btn" data-edit="${i}">调整练度 / 味道 / 禁招</button>
+        </div>
+      `);
+    }
+    $('#team-slots').innerHTML = html.join('');
+
+    $('#team-slots').querySelectorAll('[data-rm]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.team.splice(Number(btn.dataset.rm), 1);
+        state.lastSim = null;
+        renderTeamSlots();
+        renderTargetDetail();
+        renderPicker();
+        renderSimResult();
+      });
+    });
+    $('#team-slots').querySelectorAll('[data-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => openEditModal(Number(btn.dataset.edit)));
+    });
+  }
+
+  /* ---------------- 单目标模拟执行 & 战报渲染 ---------------- */
+
+  function runCurrentSim() {
+    if (!state.team.length) {
+      alert('请先往测试阵容里添加至少 1 只宝可梦。');
+      return;
+    }
+    const t0 = performance.now();
+    let res;
+    if (isLeagueMode()) {
+      res = engine.simulateLeague(state.team, currentLeague(), {
+        eliteTier: Math.max(1, state.eliteTier),
+        isNight: state.isNight,
+        autoSwitch: state.autoSwitch,
+        runs: state.runs,
+        seed: Math.floor(Math.random() * 1e9) + 1,
+        meter: true,
+      });
+    } else {
+      res = engine.simulateTeam(state.team, currentBoss(), {
+        eliteTier: state.eliteTier,
+        isNight: state.isNight,
+        weather: state.weather || null,
+        runs: state.runs,
+        seed: Math.floor(Math.random() * 1e9) + 1,
+        meter: true,
+      });
+    }
+    const ms = Math.round(performance.now() - t0);
+    state.lastSim = { res, ms };
+    renderSimResult();
+  }
+
+  function renderSimResult() {
+    const body = $('#sim-result-body');
+    const el = $('#sim-elapsed');
+    if (!state.lastSim) {
+      el.textContent = '';
+      body.innerHTML = '<div class="empty-hint">配置 1～6 只宝可梦，点击「▶ 开始模拟胜率」立即跑本地 1:1 蒙特卡洛模拟。</div>';
+      return;
+    }
+    const { res, ms } = state.lastSim;
+    el.textContent = `${res.runs} 场耗时 ${ms} ms`;
+    const pct = (res.winRate * 100).toFixed(1);
+    const margin = (res.margin95 * 100).toFixed(1);
+    const cls = wrClass(res.winRate);
+    const totalDealt = res.perMon.reduce((a, m) => a + m.avgDealt, 0) || 1;
+    const verdict = res.winRate >= 0.9 ? '稳过' : res.winRate >= 0.6 ? '高胜率可过' : res.winRate >= 0.3 ? '可凹暴击/异常' : res.winRate > 0 ? '极低概率翻盘' : '当前配置无法通关';
+
+    let leagueBreakdown = '';
+    if (res.isLeague && res.members?.length) {
+      const minWr = Math.min(...res.members.map((m) => m.winRate));
+      leagueBreakdown = `
+        <div class="section-label">逐关胜率拆解（红框为当前最大卡点）</div>
+        <div class="member-wr-grid">
+          ${res.members.map((m) => {
+            const isBottleneck = m.winRate < 0.95 && m.winRate <= minWr + 0.02;
+            return `
+              <div class="member-wr-box ${isBottleneck ? 'bottleneck' : ''}">
+                <div class="nm"><span>${esc(m.leader)}${m.champion ? '👑' : ''}</span><span>${m.avgTurns.toFixed(0)}回</span></div>
+                <div class="val wr-big ${wrClass(m.winRate)}" style="font-size:16px;">${(m.winRate * 100).toFixed(1)}%</div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    const rows = [...res.perMon].sort((a, b) => b.avgDealt - a.avgDealt).map((m) => {
+      const share = (m.avgDealt / totalDealt) * 100;
+      const monObj = state.team.find((x) => x.uid === m.uid);
+      return `
+        <tr>
+          <td><b>${esc(DEX[m.id]?.name || m.id)}</b>${monObj ? ` <span class="muted">R${monObj.rank}${monObj.shiny ? '★' : ''}</span>` : ''}</td>
+          <td>
+            <div>${Math.round(m.avgDealt).toLocaleString()} <span class="muted">(${share.toFixed(0)}%)</span></div>
+            <div class="bar-mini"><i style="width:${Math.min(100, share).toFixed(1)}%"></i></div>
+          </td>
+          <td>${m.avgDot > 0 ? Math.round(m.avgDot).toLocaleString() : '—'}</td>
+          <td>${Math.round(m.avgTaken).toLocaleString()}</td>
+          <td>${(m.koRate * 100).toFixed(0)}%</td>
+        </tr>
+      `;
+    }).join('');
+
+    body.innerHTML = `
+      <div class="wr-hero">
+        <div>
+          <div class="wr-big ${cls}">${pct}%</div>
+          <div class="wr-sub">${res.isLeague ? '全连战通关率 · ' : ''}${verdict} · 95% 区间 ±${margin}%（${res.wins} 胜 / ${res.losses} 负）</div>
+        </div>
+        <div class="wr-kpis">
+          <div><span>平均回合</span><b>${res.avgTurns.toFixed(1)}</b></div>
+          <div><span>胜局存活</span><b>${res.wins ? res.avgSurvivors.toFixed(2) + ' 只' : '—'}</b></div>
+          ${res.isLeague
+            ? `<div><span>最弱关胜率</span><b>${((1 - res.avgLossBossHpPct) * 100).toFixed(1)}%</b></div>`
+            : `<div><span>败局剩血</span><b>${res.losses ? (res.avgLossBossHpPct * 100).toFixed(1) + '%' : '0%'}</b></div>`
+          }
+          <div><span>僵局超时</span><b>${res.stalls} 场</b></div>
+        </div>
+      </div>
+      ${leagueBreakdown}
+      <table class="meter-table">
+        <thead>
+          <tr>
+            <th>宝可梦</th>
+            <th>场均总伤</th>
+            <th>其中灼毒</th>
+            <th>场均承伤</th>
+            <th>${res.isLeague ? '单战阵亡率' : '阵亡率'}</th>
+          </tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    `;
+  }
+
+  /* ---------------- 自动高胜率阵容搜索 ---------------- */
+
+  function getAutoPool() {
+    const mode = state.autoPoolMode;
+    if (mode === 'box') {
+      return effectiveBox().filter((m) => state.includeAway || m._source === 'pc');
+    }
+    const isMax = mode === 'dex-max';
+    const rank = (isMax || mode === 'dex-r5') ? 5 : mode === 'dex-r3' ? 3 : 0;
+    return Object.values(DEX)
+      .filter((d) => d.id < 90000 && (!DATA.evolutions[d.id]?.length || d.id === 132 || d.id === 113))
+      .map((d) => {
+        let taste = null;
+        if (isMax) {
+          const main = d.stats.atk >= d.stats.spa ? 'atk' : 'spa';
+          const dump = main === 'atk' ? 'spa' : 'atk';
+          taste = { h: dump, up: { [main]: 25 }, sw: {}, n: 25 };
+        }
+        return {
+          uid: `tpl_${d.id}`,
+          id: d.id,
+          level: 100,
+          shiny: isMax ? !d.legend : false,
+          rank,
+          taste,
+          _source: 'tpl',
+        };
+      });
+  }
+
+  function syncPoolModeUI() {
+    if ($('#auto-pool-mode')) $('#auto-pool-mode').value = state.autoPoolMode;
+    if ($('#farm-pool-mode')) {
+      const fVal = ['box', 'dex-r5', 'dex-max'].includes(state.autoPoolMode) ? state.autoPoolMode : 'box';
+      $('#farm-pool-mode').value = fVal;
+    }
+    renderUndergroundStatusBar();
+  }
+
+  function getUndergroundUsageStatus() {
+    return modes.getUndergroundSaveStatus(state.save?.raw || null);
+  }
+
+  function getActiveUndergroundThemes() {
+    return getUndergroundUsageStatus().activeThemes;
+  }
+
+  function renderUndergroundStatusBar() {
+    const bar = $('#farm-ug-usage-bar');
+    if (!bar) return;
+    bar.hidden = state.farmMode !== 'underground';
+    const textEl = $('#farm-ug-status-text');
+    const remainBtn = $('#btn-ug-use-remain');
+    const detailsEl = $('#farm-ug-blocked-details');
+    const summaryEl = $('#farm-ug-blocked-summary');
+    const listEl = $('#farm-ug-blocked-list');
+    const st = getUndergroundUsageStatus();
+
+    bar.classList.toggle('all-done', st.hasSave && st.remainingRuns === 0);
+
+    if (!st.hasSave) {
+      textEl.innerHTML = '<span class="muted">📅 未导入存档：导入后可自动读取「今日已用 / 在途 / 糖果工厂占用」精灵与今日剩余远征次数。</span>';
+      if (remainBtn) remainBtn.hidden = true;
+      if (detailsEl) detailsEl.hidden = true;
+      return;
+    }
+
+    const thMap = Object.fromEntries(DATA.underground.THEMES.map((x) => [x.key, x]));
+    const thIcons = { flooded: '🌊', volcanic: '🌋', crystal: '❄️', dark: '🌑', ancient: '🐉', galleries: '⛏️' };
+
+    const blockedItems = [];
+    let usedBoxCnt = 0, flightBoxCnt = 0, candyBoxCnt = 0;
+    for (const m of state.box) {
+      const inFlight = st.inFlightSet.has(m.uid) || m._source === 'under';
+      const usedToday = st.usedTodaySet.has(m.uid);
+      const inCandy = st.inCandySet.has(m.uid);
+      if (!inFlight && !usedToday && !inCandy) continue;
+      if (inFlight) flightBoxCnt++;
+      if (usedToday) usedBoxCnt++;
+      if (inCandy) candyBoxCnt++;
+      const reason = inFlight ? '在途' : inCandy ? '糖果中' : '今日已用';
+      const cls = inFlight ? 'shiny' : inCandy ? 'gem-tag' : 'ban';
+      blockedItems.push({ mon: m, reason, cls });
+    }
+
+    const dateHtml = (st.saveDay && !st.isToday)
+      ? `<span>📅 巴黎日 <b>${esc(st.todayParis)}</b> 已跨日刷新 <span class="muted">（存档记录 ${esc(st.saveDay)}，今日已重置为 0 / ${st.dailyMax} 次）</span></span>`
+      : `<span>📅 巴黎日 <b>${esc(st.todayParis)}</b> · 今日已派 <b>${st.sentToday} / ${st.dailyMax}</b> 次 · 剩余 <b style="color:${st.remainingRuns > 0 ? 'var(--ok)' : 'var(--gold)'};">${st.remainingRuns}</b> 次</span>`;
+
+    const exclDesc = state.autoPoolMode !== 'box'
+      ? '<span class="tag">当前为全图鉴池（排除仅对存档盒子生效）</span>'
+      : state.farmUgExcludeUsed
+        ? `<span class="tag ${blockedItems.length ? 'rank' : 'new-clear'}">已自动排除 ${blockedItems.length} 只（已用 ${usedBoxCnt} · 在途 ${flightBoxCnt} · 糖果 ${candyBoxCnt}）</span>`
+        : `<span class="tag ban">未排除（含 ${blockedItems.length} 只今日已用/占用精灵）</span>`;
+
+    const openHtml = st.openWaitingThemes.length
+      ? `<span class="tag new-clear">📍 空闲待派：${st.openWaitingThemes.map((k) => `${thIcons[k] || ''}${esc(thMap[k]?.name || k)}`).join(' / ')}</span>`
+      : '';
+    const flightHtml = st.inFlightThemes.length
+      ? `<span class="tag">⛏️ 探索中：${st.inFlightThemes.map((k) => `${thIcons[k] || ''}${esc(thMap[k]?.name || k)}`).join(' / ')}</span>`
+      : '';
+
+    textEl.innerHTML = `${dateHtml} ${exclDesc} ${openHtml} ${flightHtml}`;
+
+    if (remainBtn) {
+      remainBtn.hidden = state.autoPoolMode !== 'box';
+      if (st.remainingRuns > 0) {
+        remainBtn.disabled = false;
+        remainBtn.textContent = state.farmUgTeams === 'remain'
+          ? `✅ 已选今日剩余 ${st.remainingRuns} 队（点此生成）`
+          : `🎯 仅排今日剩余 ${st.remainingRuns} 队`;
+      } else {
+        remainBtn.disabled = true;
+        remainBtn.textContent = `✅ 今日 ${st.dailyMax}/${st.dailyMax} 已派满`;
+      }
+    }
+
+    if (detailsEl && summaryEl && listEl) {
+      if (!blockedItems.length) {
+        detailsEl.hidden = true;
+      } else {
+        detailsEl.hidden = false;
+        summaryEl.textContent = `👀 查看存档中今日不可再派的 ${blockedItems.length} 只精灵（今日已用 ${usedBoxCnt} · 在途 ${flightBoxCnt} · 糖果工厂 ${candyBoxCnt}）`;
+        listEl.innerHTML = blockedItems.map(({ mon, reason, cls }) => {
+          const d = DEX[mon.id];
+          return `<span class="rec-mon-chip"><b>${esc(d?.name || mon.id)}</b><span class="muted">R${engine.rankOf(mon)}${mon.shiny ? '★' : ''}</span><span class="tag ${cls}">${reason}</span></span>`;
+        }).join('');
+      }
+    }
+  }
+
+  async function runAutoSearch() {
+    if (state.autoRunning) return;
+    if (state.autoPoolMode === 'box' && !state.box.length) {
+      openImportModal();
+      return;
+    }
+    const pool = getAutoPool();
+    if (!pool.length) {
+      alert('候选池为空，请先导入存档或切换到全图鉴模板池。');
+      return;
+    }
+
+    state.autoRunning = true;
+    state.autoCancelled = false;
+    $('#btn-auto-team').disabled = true;
+    $('#auto-progress').hidden = false;
+    $('#auto-progress-fill').style.width = '5%';
+    $('#auto-progress-text').textContent = '开始搜索…';
+
+    const t0 = performance.now();
+    try {
+      let results;
+      if (isLeagueMode()) {
+        results = await engine.findBestLeagueTeamsAsync(pool, currentLeague(), {
+          eliteTier: Math.max(1, state.eliteTier),
+          isNight: state.isNight,
+          autoSwitch: state.autoSwitch,
+          fastRuns: 25,
+          midRuns: 80,
+          verifyRuns: Math.max(200, Math.min(state.runs, 400)),
+          topK: 3,
+          isCancelled: () => state.autoCancelled,
+          onProgress: (pct, text) => {
+            $('#auto-progress-fill').style.width = pct + '%';
+            $('#auto-progress-text').textContent = text;
+          },
+        });
+      } else {
+        results = await engine.findBestTeamsAsync(pool, currentBoss(), {
+          eliteTier: state.eliteTier,
+          isNight: state.isNight,
+          weather: state.weather || null,
+          fastRuns: 40,
+          midRuns: 120,
+          verifyRuns: Math.max(300, Math.min(state.runs, 600)),
+          topK: 3,
+          isCancelled: () => state.autoCancelled,
+          onProgress: (pct, text) => {
+            $('#auto-progress-fill').style.width = pct + '%';
+            $('#auto-progress-text').textContent = text;
+          },
+        });
+      }
+      if (!state.autoCancelled) {
+        state.lastAuto = { results, ms: Math.round(performance.now() - t0) };
+        renderAutoResults();
+      }
+    } finally {
+      state.autoRunning = false;
+      $('#btn-auto-team').disabled = false;
+      $('#auto-progress').hidden = true;
+    }
+  }
+
+  function renderAutoResults() {
+    const body = $('#auto-results-body');
+    if (!state.lastAuto) {
+      body.innerHTML = `
+        <div class="empty-hint">
+          点击「⚡ 自动搜索高胜率阵容」，算法会自动遵守对应规则（精英神兽限 1 神兽；精英联盟不限神兽数量、禁止重复物种），从你的盒子或全图鉴里搜出 Top 3 最高胜率阵容。
+        </div>`;
+      return;
+    }
+    const { results, ms } = state.lastAuto;
+    if (!results.length) {
+      body.innerHTML = '<div class="empty-hint">未找到符合规则的可用阵容。</div>';
+      return;
+    }
+
+    body.innerHTML = `
+      <div class="muted small" style="margin-bottom:8px;">搜索完成（耗时 ${(ms / 1000).toFixed(2)} 秒），按精确复验胜率排序：</div>
+      <div class="rec-list">
+        ${results.map((r, idx) => {
+          const wr = r.stats.winRate;
+          const cls = wrClass(wr);
+          const subText = r.stats.isLeague
+            ? `最弱关 ${((1 - r.stats.avgLossBossHpPct) * 100).toFixed(0)}% · 均 ${r.stats.avgTurns.toFixed(0)} 回合`
+            : (wr > 0 ? `胜局均 ${r.stats.avgWinTurns.toFixed(1)} 回合 · 存活 ${r.stats.avgSurvivors.toFixed(1)} 只` : `败局 Boss 剩血 ${(r.stats.avgLossBossHpPct * 100).toFixed(1)}%`);
+          return `
+            <div class="rec-card">
+              <div class="rec-hd">
+                <div>
+                  <span class="tag rank">推荐 #${idx + 1}</span>
+                  <span class="rec-wr wr-big ${cls}" style="font-size:19px;margin-left:6px;">${(wr * 100).toFixed(1)}%</span>
+                  <span class="muted small" style="margin-left:6px;">${subText}</span>
+                </div>
+                <button class="btn primary small" data-apply-rec="${idx}">一键套用</button>
+              </div>
+              <div class="rec-mons">
+                ${r.mons.map((m) => `
+                  <span class="rec-mon-chip">
+                    <b>${esc(DEX[m.id]?.name)}</b>
+                    <span class="muted">Lv.${m.level} R${engine.rankOf(m)}${m.shiny ? '★' : ''}</span>
+                  </span>
+                `).join('')}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+
+    body.querySelectorAll('[data-apply-rec]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const rec = results[Number(btn.dataset.applyRec)];
+        state.team = rec.mons.map((m) => cloneMon(m));
+        state.lastSim = { res: rec.stats, ms: 0 };
+        renderTeamSlots();
+        renderTargetDetail();
+        renderSimResult();
+        renderPicker();
+      });
+    });
+  }
+
+  /* ---------------- 视图 2：当前 Box 全量通关扫描 ---------------- */
+
+  function savedClearedTier(item) {
+    if (!state.save) return 0;
+    if (item.kind === 'league') return state.save.eliteLeague?.[item.region]?.t || 0;
+    return engine.bossEliteCleared(item.zoneId, state.save);
+  }
+
+  function itemUnclaimedGemTiers(item) {
+    if (!state.save) return [];
+    if (item.kind === 'league') {
+      const lg = LEAGUES.find((l) => l.key === item.key);
+      return lg ? engine.leagueUnclaimedGemTiers(lg, state.save) : [];
+    }
+    const b = DATA.bosses.find((x) => x.key === item.key);
+    return b ? engine.bossUnclaimedGemTiers(b, state.save, true).map((x) => x.tier) : [];
+  }
+
+  function isNewUpgrade(item) {
+    if (!item.passed || item.bestTier <= 0) return false;
+    const rem = itemUnclaimedGemTiers(item);
+    if (state.save && rem.length) return rem.some((t) => t <= item.bestTier);
+    return item.bestTier > savedClearedTier(item);
+  }
+
+  async function startBoxScan() {
+    if (state.scanRunning) return;
+    if (state.autoPoolMode === 'box' && !state.box.length) {
+      openImportModal();
+      return;
+    }
+    const pool = getAutoPool();
+    if (!pool.length) {
+      alert('候选池为空，请先导入存档或在单目标页切换为全图鉴模板池。');
+      return;
+    }
+
+    const thPct = Math.max(1, Math.min(100, Number($('#scan-threshold').value) || 80));
+    state.scanThreshold = thPct;
+    $('#scan-threshold').value = thPct;
+
+    state.scanRunning = true;
+    state.scanCancelled = false;
+    state.scanResults = [];
+    state.scanSkippedLocked = 0;
+    state.scanSkippedClaimed = 0;
+    state.scanStartAt = performance.now();
+
+    $('#btn-start-scan').disabled = true;
+    $('#btn-cancel-scan').hidden = false;
+    $('#scan-progress').hidden = false;
+    $('#scan-kpis').hidden = false;
+    $('#scan-progress-fill').style.width = '2%';
+    $('#scan-progress-text').textContent = '准备扫描…';
+    $('#scan-progress-eta').textContent = '';
+    renderScanResults();
+
+    const targetTierRaw = state.scanTargetTier;
+    const targetTier = targetTierRaw === 'max' ? 'max' : Number(targetTierRaw);
+
+    try {
+      await engine.scanBoxClearancesAsync(pool, {
+        threshold: thPct / 100,
+        scope: state.scanScope,
+        region: state.scanRegion,
+        gemType: state.scanGemFilter,
+        save: state.save,
+        onlyUnlocked: state.scanOnlyUnlocked,
+        onlyUnclaimed: state.scanOnlyUnclaimed,
+        targetTier,
+        verifyRuns: state.scanVerifyRuns,
+        isNight: state.isNight,
+        isCancelled: () => state.scanCancelled,
+        onMeta: ({ skippedLocked, skippedClaimed }) => {
+          state.scanSkippedLocked = skippedLocked || 0;
+          state.scanSkippedClaimed = skippedClaimed || 0;
+        },
+        onProgress: (pct, text) => {
+          $('#scan-progress-fill').style.width = pct + '%';
+          $('#scan-progress-text').textContent = text;
+        },
+        onItem: (item, done, total) => {
+          state.scanResults.push(item);
+          const elapsedS = (performance.now() - state.scanStartAt) / 1000;
+          const remainS = done < total ? Math.max(1, Math.round((elapsedS / done) * (total - done))) : 0;
+          $('#scan-progress-eta').textContent = done < total
+            ? `已用 ${elapsedS.toFixed(0)}s · 预计剩余 ~${remainS}s`
+            : `总耗时 ${elapsedS.toFixed(1)}s`;
+          renderScanResults();
+        },
+      });
+    } finally {
+      state.scanRunning = false;
+      $('#btn-start-scan').disabled = false;
+      $('#btn-cancel-scan').hidden = true;
+      renderScanResults();
+    }
+  }
+
+  function renderScanResults() {
+    const all = state.scanResults;
+    const passed = all.filter((x) => x.passed);
+    const passedLeagues = passed.filter((x) => x.kind === 'league');
+    const passedEliteBosses = passed.filter((x) => x.kind === 'boss' && x.bestTier > 0);
+    const upgrades = all.filter(isNewUpgrade);
+
+    if (all.length) {
+      $('#scan-kpis').hidden = false;
+      $('#scan-kpis').innerHTML = `
+        <div class="kpi-card ok">
+          <small>能打过目标（≥ ${state.scanThreshold}% 胜率）</small>
+          <b>${passed.length} / ${all.length}</b>
+        </div>
+        <div class="kpi-card gold">
+          <small>可打过精英联盟</small>
+          <b>${passedLeagues.length} / ${all.filter((x) => x.kind === 'league').length}</b>
+        </div>
+        <div class="kpi-card blue">
+          <small>可打过精英神兽（E1～E5）</small>
+          <b>${passedEliteBosses.length} / ${all.filter((x) => x.kind === 'boss').length}</b>
+        </div>
+        <div class="kpi-card ok">
+          <small>🌟 可新突破（高于存档已过记录）</small>
+          <b>${state.save ? upgrades.length : '—'}</b>
+        </div>
+      `;
+    }
+
+    const sf = state.scanFilter;
+    let shown = all;
+    if (sf === 'passed') shown = passed;
+    else if (sf === 'upgrade') shown = upgrades;
+    else if (sf === 'failed') shown = all.filter((x) => !x.passed);
+
+    // 排序：精英联盟优先，其次按可过最高阶降序，再按胜率降序
+    shown = [...shown].sort((a, b) =>
+      (b.passed - a.passed) ||
+      ((b.kind === 'league') - (a.kind === 'league')) ||
+      (b.bestTier - a.bestTier) ||
+      (b.winRate - a.winRate)
+    );
+
+    const skipParts = [];
+    if (state.scanSkippedLocked > 0) skipParts.push(`未解锁 ${state.scanSkippedLocked} 个`);
+    if (state.scanSkippedClaimed > 0) skipParts.push(`宝石已领完 ${state.scanSkippedClaimed} 个`);
+    const skipText = skipParts.length ? ` · 已跳过 ${skipParts.join('、')}` : '';
+    $('#scan-summary-line').textContent = all.length
+      ? `当前显示 ${shown.length} 项（阈值 ${state.scanThreshold}%${skipText}）`
+      : (skipParts.length ? `当前筛选条件下无可扫描目标（已跳过 ${skipParts.join('、')}）` : '');
+
+    const wrap = $('#scan-table-wrap');
+    if (!all.length) {
+      wrap.innerHTML = state.scanSkippedLocked > 0
+        ? `<div class="empty-hint">当前筛选条件下共有 ${state.scanSkippedLocked} 个目标尚未在你的存档里解锁（未捕获该神兽或未通关对应地区联盟）。<br>如需预演未解锁目标，可取消勾选上方「仅扫描存档已解锁的精英神兽 / 联盟」。</div>`
+        : `<div class="empty-hint">
+            请先导入你的游戏存档，设置想要的胜率阈值（如 80%），点击上方「🚀 开始扫描当前 Box」。<br>
+            扫描完成后，点击任意一行的「套用并细测」即可带着推荐阵容直接跳回模拟器看详细战报。
+          </div>`;
+      return;
+    }
+    if (!shown.length) {
+      wrap.innerHTML = `<div class="empty-hint">当前筛选标签下暂无匹配项（可切换到「全部扫描结果」或调低胜率阈值重试）。</div>`;
+      return;
+    }
+
+    wrap.innerHTML = `
+      <table class="scan-table">
+        <thead>
+          <tr>
+            <th>类型</th>
+            <th>目标 / 地区</th>
+            <th>存档进度</th>
+            <th>可打过最高阶</th>
+            <th>模拟胜率</th>
+            <th>推荐 6 宠阵容</th>
+            <th style="text-align:right;">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${shown.map((item) => {
+            const origIdx = all.indexOf(item);
+            const cleared = savedClearedTier(item);
+            const remTiers = itemUnclaimedGemTiers(item);
+            const claimableNow = item.passed ? remTiers.filter((t) => t <= item.bestTier) : [];
+            const up = isNewUpgrade(item);
+            const tierBadge = item.passed
+              ? `<span class="tag ${item.bestTier > 0 ? 'shiny' : 'rank'}">${tierLabel(item.bestTier)}</span>${claimableNow.length ? ` <span class="tag new-clear">💎可领 ${claimableNow.map((t) => 'E' + TIER_ROMAN[t]).join('/')}</span>` : (up ? ' <span class="tag new-clear">可新突破!</span>' : '')}`
+              : `<span class="tag ban">未过 ${tierLabel(item.testedTier)}</span>`;
+            const monsHtml = (item.mons || []).map((m) =>
+              `<span class="rec-mon-chip" style="padding:2px 6px;font-size:11px;"><b>${esc(DEX[m.id]?.name)}</b><span class="muted">R${engine.rankOf(m)}${m.shiny ? '★' : ''}</span></span>`
+            ).join('');
+            const gemInfoHtml = item.kind === 'league'
+              ? (() => {
+                  const lg = LEAGUES.find((l) => l.key === item.key);
+                  const ts = lg ? engine.leagueEliteGemTypes(lg) : [];
+                  return ts.length ? ` · 💎${ts.map((t) => TYPES[t]?.name || t).join('/')}` : '';
+                })()
+              : (() => {
+                  const b = DATA.bosses.find((x) => x.key === item.key);
+                  const gt = b ? engine.bossEliteGemType(b) : null;
+                  return gt ? ` · 💎${TYPES[gt]?.name || gt}` : '';
+                })();
+            return `
+              <tr>
+                <td>${item.kind === 'league' ? '<span class="tag league-tag">🏆 联盟</span>' : '<span class="tag">神兽</span>'}</td>
+                <td>
+                  <b>${esc(item.name)}</b>
+                  <div class="muted" style="font-size:11px;">${esc(REGION_NAMES[item.region] || item.region)} · ${esc(item.zoneName)}${esc(gemInfoHtml)}</div>
+                </td>
+                <td>
+                  ${state.save
+                    ? `${cleared ? `<span class="tag rank">已过 E${TIER_ROMAN[cleared]}</span>` : '<span class="muted">未过精英</span>'}${remTiers.length ? `<div class="muted" style="font-size:10.5px;margin-top:2px;">未领: ${remTiers.map((t) => 'E' + TIER_ROMAN[t]).join('/')}</div>` : '<div class="muted" style="font-size:10.5px;margin-top:2px;">宝石已领完</div>'}`
+                    : '<span class="muted">—</span>'}
+                </td>
+                <td>${tierBadge}</td>
+                <td><b class="wr-big ${wrClass(item.winRate)}" style="font-size:15px;">${(item.winRate * 100).toFixed(1)}%</b></td>
+                <td><div class="rec-mons">${monsHtml}</div></td>
+                <td style="text-align:right;">
+                  <button class="btn primary small" data-jump-scan="${origIdx}">套用并细测</button>
+                </td>
+              </tr>
+            `;
+          }).join('')}
+        </tbody>
+      </table>
+    `;
+
+    wrap.querySelectorAll('[data-jump-scan]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const item = state.scanResults[Number(btn.dataset.jumpScan)];
+        if (!item) return;
+        state.targetKind = item.kind;
+        state.targetKey = item.key;
+        state.eliteTier = item.passed ? item.bestTier : item.testedTier;
+        state.team = (item.mons || []).map((m) => cloneMon(m));
+        state.lastSim = null;
+        state.lastAuto = null;
+        switchView('sim');
+        renderTargetList();
+        syncTargetDefaults();
+        runCurrentSim();
+      });
+    });
+  }
+
+  /* ---------------- 视图 3：地下通道 / 糖果工厂 / 方块首领推荐 ---------------- */
+
+  function initFarmSelectors() {
+    const ugThemes = [
+      '<option value="all">🗺️ 全 6 地形轮换每日规划（模拟多坑位刷新，推荐）</option>',
+      ...DATA.underground.THEMES.map((th) => `<option value="${th.key}">单地形：${esc(th.name)}（${th.types.map((t) => TYPES[t]?.name || t).join('/')}）</option>`),
+    ];
+    $('#farm-ug-theme').innerHTML = ugThemes.join('');
+    $('#farm-ug-theme').value = state.farmUgTheme;
+
+    const candyOpts = [
+      '<option value="all">全 18 属性日综合通用队</option>',
+      ...Object.values(TYPES).map((t) => `<option value="${t.key}">${esc(t.name)}属性日</option>`),
+    ];
+    $('#farm-candy-type').innerHTML = candyOpts.join('');
+    $('#farm-candy-type').value = state.farmCandyType;
+
+    // 同步初始化自定义层数模拟的地形与属性日下拉框
+    if ($('#custom-ug-theme')) {
+      $('#custom-ug-theme').innerHTML = [
+        ...DATA.underground.THEMES.map((th) => `<option value="${th.key}">${esc(th.name)}（${th.types.map((t) => TYPES[t]?.name || t).join('/')}）</option>`),
+        '<option value="all">全部 6 地形轮换均值</option>',
+      ].join('');
+      $('#custom-ug-theme').value = state.customUgTheme;
+    }
+    if ($('#custom-candy-type')) {
+      $('#custom-candy-type').innerHTML = candyOpts.join('');
+      $('#custom-candy-type').value = state.customCandyType;
+    }
+
+    const blocOpts = [
+      '<option value="all">全 16 只首领综合通用队</option>',
+      ...DATA.blocBoss.BOSSES.map((id) => {
+        const d = DEX[id];
+        return `<option value="${id}">${esc(d?.name || id)}（${(d?.types || []).map((t) => TYPES[t]?.name || t).join('/')}）</option>`;
+      }),
+    ];
+    $('#farm-bloc-boss').innerHTML = blocOpts.join('');
+    $('#farm-bloc-boss').value = state.farmBlocBoss;
+    updateBlocMovesHint();
+  }
+
+  function updateBlocMovesHint() {
+    const el = $('#farm-bloc-moves');
+    if (state.farmBlocBoss === 'all') {
+      el.innerHTML = '16 只首领轮换，每只固定 3 个技能循环释放（部分含 <b>AOE 全屏技</b>）。';
+      return;
+    }
+    const id = Number(state.farmBlocBoss);
+    const mvs = DATA.blocBoss.MOVES[id] || [];
+    el.innerHTML = 'Boss 技能循环：' + mvs.map((k) => {
+      const m = MOVES[k];
+      const sp = DATA.blocBoss.SPREAD.includes(k);
+      return `<span class="tag ${sp ? 'ban' : ''}">${esc(m?.name || k)}${sp ? '·AOE' : ''}</span>`;
+    }).join(' ');
+  }
+
+  function switchFarmMode(fm) {
+    state.farmMode = fm;
+    $('#farm-mode-tabs').querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.fm === fm));
+    $('#farm-ctrl-underground').hidden = fm !== 'underground';
+    if ($('#farm-ug-usage-bar')) $('#farm-ug-usage-bar').hidden = fm !== 'underground';
+    $('#farm-ctrl-candy').hidden = fm !== 'candy';
+    $('#farm-ctrl-bloc').hidden = fm !== 'bloc';
+    if ($('#farm-ctrl-tower')) $('#farm-ctrl-tower').hidden = fm !== 'tower';
+    if ($('#btn-run-farm')) {
+      $('#btn-run-farm').textContent = fm === 'tower' ? '🗼 模拟整箱对战塔层数' : '⚡ 生成推荐阵容';
+    }
+    renderUndergroundStatusBar();
+    updateCustomPanelMode();
+  }
+
+  /* ---------------- 自定义精灵模拟层数（地下通道 3 宠 / 糖果工厂 6 宠 / 对战塔 1~18 宠） ---------------- */
+
+  function currentCustomTeam() {
+    if (state.farmMode === 'candy') return state.customCandyTeam;
+    if (state.farmMode === 'tower') return state.customTowerTeam;
+    return state.customUgTeam;
+  }
+  function currentCustomMaxSlots() {
+    if (state.farmMode === 'candy') return DATA.candyRun.TEAM;
+    if (state.farmMode === 'tower') return 18;
+    return DATA.underground.TEAM;
+  }
+
+  function updateCustomPanelMode() {
+    const panel = $('#farm-custom-panel');
+    if (!panel) return;
+    const isUg = state.farmMode === 'underground';
+    const isCandy = state.farmMode === 'candy';
+    const isTower = state.farmMode === 'tower';
+    panel.hidden = !(isUg || isCandy || isTower);
+    if (!isUg && !isCandy && !isTower) return;
+
+    $('#custom-mode-badge').textContent = isUg
+      ? '地下通道 · 最多 3 只'
+      : isCandy
+        ? '糖果工厂 · 最多 6 只'
+        : '对战塔自定义精简队 · 最多 18 只（上方按钮为整箱模拟）';
+    $('#custom-ug-theme-wrap').hidden = !isUg;
+    $('#custom-ug-start-wrap').hidden = !isUg;
+    $('#custom-candy-type-wrap').hidden = !isCandy;
+    if ($('#custom-tower-week-wrap')) $('#custom-tower-week-wrap').hidden = !isTower;
+    renderCustomSlots();
+    renderCustomSuggestions();
+    renderCustomResult();
+  }
+
+  function getCustomPickerPool() {
+    const src = state.customPickerSrc;
+    if (src === 'box') {
+      return effectiveBox().filter((m) => state.includeAway || m._source === 'pc');
+    }
+    const isMax = src === 'dex-max';
+    const rank = (isMax || src === 'dex-r5') ? 5 : 0;
+    return Object.values(DEX)
+      .filter((d) => d.id < 90000)
+      .map((d) => {
+        let taste = null;
+        if (isMax) {
+          const main = d.stats.atk >= d.stats.spa ? 'atk' : 'spa';
+          const dump = main === 'atk' ? 'spa' : 'atk';
+          taste = { h: dump, up: { [main]: 25 }, sw: {}, n: 25 };
+        }
+        return {
+          uid: `cust_${d.id}_${Math.random().toString(36).slice(2, 6)}`,
+          id: d.id,
+          level: 100,
+          shiny: isMax ? !d.legend : false,
+          rank,
+          taste,
+          _source: 'tpl',
+        };
+      });
+  }
+
+  function renderCustomSlots() {
+    const el = $('#farm-custom-slots');
+    if (!el) return;
+    const team = currentCustomTeam();
+    const maxSlots = currentCustomMaxSlots();
+    const editTarget = state.farmMode === 'candy'
+      ? 'custom-candy'
+      : state.farmMode === 'tower'
+        ? 'custom-tower'
+        : 'custom-ug';
+    const visibleSlots = state.farmMode === 'tower' ? Math.min(maxSlots, Math.max(6, team.length + 1)) : maxSlots;
+    const html = [];
+    for (let i = 0; i < visibleSlots; i++) {
+      const m = team[i];
+      if (!m) {
+        html.push(`<div class="slot empty"><span>槽位 ${i + 1}（下方搜索添加）</span></div>`);
+        continue;
+      }
+      const d = DEX[m.id];
+      const rk = engine.rankOf(m);
+      const tasteTxt = engine.tasteSummary(m.taste);
+      html.push(`
+        <div class="slot">
+          <div class="slot-top">
+            <div>
+              <div class="slot-name">${esc(d?.name || m.id)}</div>
+              <div style="display:flex;gap:3px;margin-top:3px;">${d ? d.types.map(typeChipHtml).join('') : ''}</div>
+            </div>
+            <div class="slot-actions">
+              <button class="btn ghost xs" data-cedit="${i}">编辑</button>
+              <button class="btn ghost xs danger" data-crm="${i}">×</button>
+            </div>
+          </div>
+          <div class="slot-tags">
+            <span class="tag">${esc(lvBadgeText(m))}</span>
+            ${rk ? `<span class="tag rank">R${rk}</span>` : ''}
+            ${m.shiny ? '<span class="tag shiny">★闪</span>' : ''}
+            ${tasteTxt !== '无味' ? `<span class="tag">${esc(tasteTxt)}</span>` : ''}
+            ${m.ban?.length ? `<span class="tag ban">禁${m.ban.length}招</span>` : ''}
+          </div>
+        </div>
+      `);
+    }
+    el.innerHTML = html.join('');
+    el.querySelectorAll('[data-cedit]').forEach((btn) => {
+      btn.addEventListener('click', () => openEditModal(Number(btn.dataset.cedit), editTarget));
+    });
+    el.querySelectorAll('[data-crm]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        team.splice(Number(btn.dataset.crm), 1);
+        state.lastCustomResult = null;
+        renderCustomSlots();
+        renderCustomResult();
+      });
+    });
+  }
+
+  function renderCustomSuggestions() {
+    const el = $('#custom-mon-suggest');
+    if (!el) return;
+    const pool = getCustomPickerPool();
+    if (!pool.length) {
+      el.innerHTML = '<span class="muted small">当前来源暂无宝可梦（未导入存档时可切换为「全图鉴满配」）。</span>';
+      return;
+    }
+    const ugStatus = (state.farmMode === 'underground' && state.customPickerSrc === 'box')
+      ? getUndergroundUsageStatus()
+      : null;
+    const isUgBusy = (m) => {
+      if (!ugStatus || !ugStatus.hasSave) return false;
+      return ugStatus.blockedSet.has(m.uid) || m._source === 'under';
+    };
+    const q = state.customSearch.trim().toLowerCase();
+    let list = pool;
+    if (q) {
+      list = pool.filter((m) => {
+        const d = DEX[m.id];
+        if (!d) return false;
+        return d.name.toLowerCase().includes(q) ||
+          String(d.id).includes(q) ||
+          d.types.some((t) => (TYPES[t]?.name || t).toLowerCase().includes(q) || t.includes(q));
+      });
+    } else {
+      // 未输入关键词时按种族值/Rank 优先展示热门强宠前 24 只；地下通道且勾选排除时优先排今日可用精灵
+      list = [...pool].sort((a, b) => {
+        if (ugStatus && state.farmUgExcludeUsed) {
+          const ba = isUgBusy(a) ? 1 : 0;
+          const bb = isUgBusy(b) ? 1 : 0;
+          if (ba !== bb) return ba - bb;
+        }
+        const ra = engine.rankOf(a), rb = engine.rankOf(b);
+        const sa = DEX[a.id].stats, sb = DEX[b.id].stats;
+        const ba = sa.hp + sa.atk + sa.def + sa.spa + sa.spd + sa.spe;
+        const bb = sb.hp + sb.atk + sb.def + sb.spa + sb.spd + sb.spe;
+        return (rb - ra) || (bb - ba);
+      });
+    }
+    const shown = list.slice(0, 24);
+    if (!shown.length) {
+      el.innerHTML = '<span class="muted small">无匹配宝可梦</span>';
+      return;
+    }
+    el.innerHTML = shown.map((m, i) => {
+      const d = DEX[m.id];
+      const rk = engine.rankOf(m);
+      let busyBadge = '';
+      let busyCls = '';
+      if (ugStatus && ugStatus.hasSave) {
+        if (ugStatus.inFlightSet.has(m.uid) || m._source === 'under') {
+          busyBadge = '<span class="tag shiny">在途</span>';
+          busyCls = ' is-ug-busy';
+        } else if (ugStatus.inCandySet.has(m.uid)) {
+          busyBadge = '<span class="tag gem-tag">糖果中</span>';
+          busyCls = ' is-ug-busy';
+        } else if (ugStatus.usedTodaySet.has(m.uid)) {
+          busyBadge = '<span class="tag ban">今日已用</span>';
+          busyCls = ' is-ug-busy';
+        }
+      }
+      return `<button class="custom-pick-btn${busyCls}" data-cpick="${i}" title="点击加入自定义队伍">
+        <b>+ ${esc(d.name)}</b>
+        ${d.types.map(typeChipHtml).join('')}
+        <span class="muted">R${rk}${m.shiny ? '★' : ''}</span>
+        ${busyBadge}
+      </button>`;
+    }).join('');
+    el.querySelectorAll('[data-cpick]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const picked = shown[Number(btn.dataset.cpick)];
+        if (!picked) return;
+        const team = currentCustomTeam();
+        const maxSlots = currentCustomMaxSlots();
+        if (team.length >= maxSlots) {
+          alert(`当前模式最多上阵 ${maxSlots} 只，请先点槽位「×」移出再添加。`);
+          return;
+        }
+        if (state.customPickerSrc === 'box' && team.some((x) => x.uid === picked.uid)) {
+          alert('这只存档精灵已在队伍中。');
+          return;
+        }
+        team.push(cloneMon(picked, state.customPickerSrc === 'box' ? picked.uid : undefined));
+        state.lastCustomResult = null;
+        renderCustomSlots();
+        renderCustomResult();
+      });
+    });
+  }
+
+  function applyTeamToCustom(mons, ugThemeKey = null, ugStartFloor = null) {
+    if (state.farmMode === 'candy') {
+      state.customCandyTeam = (mons || []).slice(0, DATA.candyRun.TEAM).map((m) => cloneMon(m));
+    } else if (state.farmMode === 'tower') {
+      state.customTowerTeam = (mons || []).slice(0, 18).map((m) => cloneMon(m));
+    } else {
+      state.customUgTeam = (mons || []).slice(0, DATA.underground.TEAM).map((m) => cloneMon(m));
+      if (ugThemeKey && ugThemeKey !== 'all') {
+        state.customUgTheme = ugThemeKey;
+        if ($('#custom-ug-theme')) $('#custom-ug-theme').value = ugThemeKey;
+      }
+      if (ugStartFloor) {
+        state.customUgStart = ugStartFloor;
+        if ($('#custom-ug-start')) $('#custom-ug-start').value = String(ugStartFloor);
+      }
+    }
+    state.lastCustomResult = null;
+    updateCustomPanelMode();
+    $('#farm-custom-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+
+  async function runCustomFloorSim() {
+    if (state.customRunning) return;
+    const team = currentCustomTeam();
+    if (!team.length) {
+      alert('请先在下方搜索添加 1 只以上精灵，或点击推荐队伍里的「🧪 套用到自定义细测」。');
+      return;
+    }
+
+    state.customRunning = true;
+    state.customCancelled = false;
+    $('#btn-run-custom-floor').disabled = true;
+    $('#btn-cancel-custom').hidden = false;
+    $('#custom-progress').hidden = false;
+    $('#custom-progress-fill').style.width = '2%';
+    $('#custom-progress-text').textContent = '准备开始模拟…';
+    $('#custom-progress-eta').textContent = '';
+
+    const t0 = performance.now();
+    try {
+      let res;
+      if (state.farmMode === 'candy') {
+        res = await modes.simulateCandyCustomAsync(team, state.customCandyType, {
+          runs: state.customRuns,
+          isCancelled: () => state.customCancelled,
+          onProgress: (pct, text) => {
+            $('#custom-progress-fill').style.width = pct + '%';
+            $('#custom-progress-text').textContent = text;
+            const el = (performance.now() - t0) / 1000;
+            $('#custom-progress-eta').textContent = `已用 ${el.toFixed(1)}s`;
+          },
+        });
+        if (res) state.lastCustomResult = { kind: 'candy', res, ms: Math.round(performance.now() - t0) };
+      } else if (state.farmMode === 'tower') {
+        res = await modes.simulateTowerCustomAsync(team, {
+          weekMode: state.customTowerWeekMode,
+          runs: Math.min(100, state.customRuns),
+          isCancelled: () => state.customCancelled,
+          onProgress: (pct, text) => {
+            $('#custom-progress-fill').style.width = pct + '%';
+            $('#custom-progress-text').textContent = text;
+            const el = (performance.now() - t0) / 1000;
+            $('#custom-progress-eta').textContent = `已用 ${el.toFixed(1)}s`;
+          },
+        });
+        if (res) state.lastCustomResult = { kind: 'tower', res, ms: Math.round(performance.now() - t0) };
+      } else {
+        res = await modes.simulateUndergroundCustomAsync(team, state.customUgTheme, {
+          startFloor: state.customUgStart,
+          runs: state.customRuns,
+          isCancelled: () => state.customCancelled,
+          onProgress: (pct, text) => {
+            $('#custom-progress-fill').style.width = pct + '%';
+            $('#custom-progress-text').textContent = text;
+            const el = (performance.now() - t0) / 1000;
+            $('#custom-progress-eta').textContent = `已用 ${el.toFixed(1)}s`;
+          },
+        });
+        if (res) state.lastCustomResult = { kind: 'underground', res, ms: Math.round(performance.now() - t0) };
+      }
+      renderCustomResult();
+    } finally {
+      state.customRunning = false;
+      $('#btn-run-custom-floor').disabled = false;
+      $('#btn-cancel-custom').hidden = true;
+      $('#custom-progress').hidden = true;
+    }
+  }
+
+  function renderCustomResult() {
+    const wrap = $('#farm-custom-result');
+    if (!wrap) return;
+    const item = state.lastCustomResult;
+    if (!item || item.kind !== state.farmMode) {
+      wrap.innerHTML = '';
+      return;
+    }
+    const r = item.res;
+    if (item.kind === 'underground') {
+      const thName = r.themeKey === 'all'
+        ? '全 6 地形轮换'
+        : (DATA.underground.THEMES.find((x) => x.key === r.themeKey)?.name || r.themeKey);
+      const l = r.loot;
+      const killersHtml = r.topKillers.length
+        ? r.topKillers.map((k) => `<span class="tag ${k.isGuard ? 'ban' : ''}">${k.isGuard ? '守卫·' : '野怪·'}${esc(k.name)} ${(k.pct * 100).toFixed(1)}%</span>`).join(' ')
+        : '<span class="tag new-clear">全部满层通关，无翻车记录！</span>';
+      wrap.innerHTML = `
+        <div class="divider"></div>
+        <div class="panel-hd" style="margin-bottom:8px;">
+          <b>📊 自定义模拟报告 · ${esc(thName)}（${r.startFloor}F 起 · ${r.runs} 场）</b>
+          <span class="muted small">耗时 ${(item.ms / 1000).toFixed(2)}s</span>
+        </div>
+        <div class="scan-kpis" style="margin-bottom:10px;">
+          <div class="kpi-card gold"><small>中位层数（Median）</small><b>${r.medianFloor} 层</b></div>
+          <div class="kpi-card ok"><small>平均层数（Mean）</small><b>${r.avgFloor.toFixed(1)} 层</b></div>
+          <div class="kpi-card blue"><small>最高 / 最低（P25～P75）</small><b>${r.maxFloor} / ${r.minFloor}</b></div>
+          <div class="kpi-card"><small>500F+ 突破率 · 传说/超级晶洞</small><b>${(r.clear500Rate * 100).toFixed(1)}% · ${l.g3.toFixed(2)}/${(l.g4 || 0).toFixed(2)}</b></div>
+        </div>
+        <div class="kv-grid" style="margin-bottom:8px;">
+          <div class="kv"><span>25%～75% 分位区间</span><b>${r.p25Floor}F ～ ${r.p75Floor}F</b></div>
+          <div class="kv"><span>守卫战败占比 / 均过守卫</span><b>${(r.guardLossRate * 100).toFixed(1)}% · ${r.avgGuards.toFixed(1)} 守</b></div>
+          <div class="kv"><span>场均超级 / 传说 / 稀有晶洞</span><b>${(l.g4 || 0).toFixed(2)} / ${l.g3.toFixed(2)} / ${l.g2.toFixed(2)} 个</b></div>
+          <div class="kv"><span>场均碎片 / 星桃果 / 耗时</span><b>${Math.round(l.shards)} 碎 · ${l.starf.toFixed(1)}果 · ~${l.estMin}分</b></div>
+        </div>
+        <div class="dist-bars">
+          ${r.buckets.map((b) => `
+            <div class="dist-col">
+              <span class="muted">${b.label}</span>
+              <b>${(b.pct * 100).toFixed(1)}%</b>
+              <div class="dist-bar-bg"><i style="width:${(b.pct * 100).toFixed(1)}%"></i></div>
+            </div>
+          `).join('')}
+        </div>
+        <div style="margin-top:10px;font-size:12px;">
+          <span class="muted">高频翻车对手：</span> ${killersHtml}
+        </div>
+      `;
+    } else if (item.kind === 'tower') {
+      const modeLbl = r.weekMode === 'multi-week' ? '多周随机泛用均值' : `本周实塔（${r.weekKey}）`;
+      const failHtml = r.topFailBands.length
+        ? r.topFailBands.map((b) => `<span class="tag ban">${esc(b.band)}（${b.theme.map((t) => TYPES[t]?.name || t).join('/')}） ${(b.pct * 100).toFixed(0)}%</span>`).join(' ')
+        : '<span class="tag new-clear">全程未翻车</span>';
+      wrap.innerHTML = `
+        <div class="divider"></div>
+        <div class="panel-hd" style="margin-bottom:8px;">
+          <b>📊 对战塔自定义精简队模拟 · ${esc(modeLbl)}（${r.runs} 场 · 去重 ${r.rosterCount} 只）</b>
+          <span class="muted small">耗时 ${(item.ms / 1000).toFixed(2)}s</span>
+        </div>
+        <div class="scan-kpis" style="margin-bottom:10px;">
+          <div class="kpi-card gold"><small>中位层数（Median）</small><b>${r.medianFloor} 层</b></div>
+          <div class="kpi-card ok"><small>平均层数（Mean）</small><b>${r.avgFloor.toFixed(1)} 层</b></div>
+          <div class="kpi-card blue"><small>最高 / 最低（P25～P75）</small><b>${r.maxFloor} / ${r.minFloor}</b></div>
+          <div class="kpi-card"><small>周均总 BP / 里程碑蛋</small><b>${Math.round(r.avgTotalBp)} BP · ${r.avgEggs.toFixed(2)} 蛋</b></div>
+        </div>
+        <div class="kv-grid" style="margin-bottom:8px;">
+          <div class="kv"><span>80F(1蛋) / 100F(金框) 达成率</span><b>${(r.reach80Rate * 100).toFixed(0)}% / ${(r.reach100Rate * 100).toFixed(0)}%</b></div>
+          <div class="kv"><span>150F(2蛋) / 200F(3蛋) 达成率</span><b>${(r.reach150Rate * 100).toFixed(0)}% / ${(r.reach200Rate * 100).toFixed(0)}%</b></div>
+        </div>
+        <div class="dist-bars" style="grid-template-columns:repeat(5,minmax(0,1fr));">
+          ${r.buckets.map((b) => `
+            <div class="dist-col">
+              <span class="muted">${b.label}</span>
+              <b>${(b.pct * 100).toFixed(1)}%</b>
+              <div class="dist-bar-bg"><i style="width:${(b.pct * 100).toFixed(1)}%"></i></div>
+            </div>
+          `).join('')}
+        </div>
+        <div style="margin-top:10px;font-size:12px;"><span class="muted">高频卡点层段：</span> ${failHtml}</div>
+      `;
+    } else {
+      const tpName = r.typeKey === 'all' ? '全 18 属性综合' : `${TYPES[r.typeKey]?.name || r.typeKey}属性日`;
+      wrap.innerHTML = `
+        <div class="divider"></div>
+        <div class="panel-hd" style="margin-bottom:8px;">
+          <b>📊 糖果工厂自定义模拟报告 · ${esc(tpName)}（${r.runs} 场）</b>
+          <span class="muted small">耗时 ${(item.ms / 1000).toFixed(2)}s</span>
+        </div>
+        <div class="scan-kpis" style="margin-bottom:10px;">
+          <div class="kpi-card gold"><small>中位层数（Median）</small><b>${r.medianFloor} 层</b></div>
+          <div class="kpi-card ok"><small>平均层数（Mean）</small><b>${r.avgFloor.toFixed(1)} 层</b></div>
+          <div class="kpi-card blue"><small>最高 / 最低（P25～P75）</small><b>${r.maxFloor} / ${r.minFloor}</b></div>
+          <div class="kpi-card"><small>均大糖果 / 神奇糖果 / 经验</small><b>${r.avgBig.toFixed(1)} / ${r.avgRare.toFixed(1)} / ${(r.avgTotalXp / 1e6).toFixed(1)}M</b></div>
+        </div>
+        <div class="dist-bars" style="grid-template-columns:repeat(5,minmax(0,1fr));">
+          ${r.buckets.map((b) => `
+            <div class="dist-col">
+              <span class="muted">${b.label}</span>
+              <b>${(b.pct * 100).toFixed(1)}%</b>
+              <div class="dist-bar-bg"><i style="width:${(b.pct * 100).toFixed(1)}%"></i></div>
+            </div>
+          `).join('')}
+        </div>
+      `;
+    }
+  }
+
+  function monChipHtml(m, extraText = '') {
+    const d = DEX[m.id];
+    const megaBadge = d?.mega ? '<span class="tag gem-tag">M</span>' : '';
+    return `
+      <span class="rec-mon-chip">
+        ${megaBadge}<b>${esc(d?.name || m.id)}</b>
+        ${d ? d.types.map(typeChipHtml).join('') : ''}
+        <span class="muted">${esc(lvBadgeText(m))} R${engine.rankOf(m)}${m.shiny ? '★' : ''}${extraText ? ' · ' + esc(extraText) : ''}</span>
+      </span>
+    `;
+  }
+
+  async function runFarmRecommend() {
+    if (state.farmRunning) return;
+    if (state.autoPoolMode === 'box' && !state.box.length) {
+      openImportModal();
+      return;
+    }
+    const pool = getAutoPool();
+    if (!pool.length) { alert('候选池为空，请先导入存档。'); return; }
+
+    const wrap = $('#farm-result-wrap');
+    if (state.farmMode === 'underground') {
+      const ugStatus = getUndergroundUsageStatus();
+      const applyExclude = state.autoPoolMode === 'box' && state.farmUgExcludeUsed && ugStatus.hasSave;
+      let ugPool = pool;
+      let excludedCount = 0;
+      let exclUsed = 0, exclFlight = 0, exclCandy = 0;
+      if (applyExclude) {
+        ugPool = [];
+        for (const m of pool) {
+          const inFlight = ugStatus.inFlightSet.has(m.uid) || m._source === 'under';
+          const usedToday = ugStatus.usedTodaySet.has(m.uid);
+          const inCandy = ugStatus.inCandySet.has(m.uid);
+          if (inFlight || usedToday || inCandy) {
+            excludedCount++;
+            if (inFlight) exclFlight++;
+            else if (inCandy) exclCandy++;
+            else exclUsed++;
+          } else {
+            ugPool.push(m);
+          }
+        }
+      }
+      const isRemainMode = state.farmUgTeams === 'remain';
+      const targetNumTeams = isRemainMode
+        ? (state.autoPoolMode === 'box' && ugStatus.hasSave ? ugStatus.remainingRuns : (ugStatus.hasSave ? ugStatus.dailyMax : 12))
+        : (Number(state.farmUgTeams) || 12);
+
+      if (targetNumTeams <= 0) {
+        wrap.innerHTML = `
+          <div class="panel">
+            <div class="panel-hd">
+              <div>
+                <h2>✅ 今日 ${ugStatus.sentToday} / ${ugStatus.dailyMax} 次地下通道远征已全部派完</h2>
+                <div class="muted small" style="margin-top:4px;">按游戏巴黎日历（${esc(ugStatus.todayParis)}），今天已没有剩余可派次数。如果你想提前预演明天重置后的满额编队，可以点右侧按钮。</div>
+              </div>
+              <button class="btn accent" id="btn-ug-preview-tomorrow">🔮 预演明日全 ${ugStatus.dailyMax} 队（含今日已用）</button>
+            </div>
+          </div>
+        `;
+        $('#btn-ug-preview-tomorrow')?.addEventListener('click', () => {
+          state.farmUgExcludeUsed = false;
+          state.farmUgTeams = ugStatus.dailyMax;
+          if ($('#farm-ug-exclude-used')) $('#farm-ug-exclude-used').checked = false;
+          if ($('#farm-ug-teams')) $('#farm-ug-teams').value = String(ugStatus.dailyMax);
+          renderUndergroundStatusBar();
+          renderCustomSuggestions();
+          runFarmRecommend();
+        });
+        return;
+      }
+
+      if (ugPool.length < DATA.underground.TEAM) {
+        wrap.innerHTML = `
+          <div class="panel">
+            <div class="panel-hd">
+              <div>
+                <h2>⚠️ 今日可用精灵不足 3 只（剩余 ${ugPool.length} 只）</h2>
+                <div class="muted small" style="margin-top:4px;">已排除 ${excludedCount} 只占用精灵（今日已用 ${exclUsed} · 在途 ${exclFlight} · 糖果工厂 ${exclCandy}）。可取消勾选「排除今日已用」来预演明日完整编队。</div>
+              </div>
+              <button class="btn ghost" id="btn-ug-uncheck-retry">取消排除并重新生成</button>
+            </div>
+          </div>
+        `;
+        $('#btn-ug-uncheck-retry')?.addEventListener('click', () => {
+          state.farmUgExcludeUsed = false;
+          if ($('#farm-ug-exclude-used')) $('#farm-ug-exclude-used').checked = false;
+          renderUndergroundStatusBar();
+          renderCustomSuggestions();
+          runFarmRecommend();
+        });
+        return;
+      }
+
+      state.farmRunning = true;
+      state.farmCancelled = false;
+      $('#btn-run-farm').disabled = true;
+      $('#farm-progress').hidden = false;
+      $('#farm-progress-fill').style.width = '5%';
+      $('#farm-progress-text').textContent = '开始规划每日远征编队…';
+      const t0 = performance.now();
+      try {
+        const activeThemes = ugStatus.activeThemes;
+        const res = await modes.recommendUndergroundDailyPlanAsync(ugPool, state.farmUgTheme, {
+          numTeams: targetNumTeams,
+          startMode: state.farmUgStart,
+          maxStartFloor: state.farmUgMaxStart,
+          runs: 6,
+          activeThemes,
+          isCancelled: () => state.farmCancelled,
+          onProgress: (pct, text) => {
+            $('#farm-progress-fill').style.width = pct + '%';
+            $('#farm-progress-text').textContent = text;
+          },
+        });
+        if (!res || state.farmCancelled) return;
+        state.lastFarmUgTeams = res.teams;
+        const ms = Math.round(performance.now() - t0);
+        const thMap = Object.fromEntries(DATA.underground.THEMES.map((x) => [x.key, x]));
+        const thIcons = { flooded: '🌊', volcanic: '🌋', crystal: '❄️', dark: '🌑', ancient: '🐉', galleries: '⛏️' };
+        const thName = res.isMultiTerrain
+          ? '全 6 地形多坑位轮换每日规划'
+          : `单地形 · ${thMap[state.farmUgTheme]?.name || state.farmUgTheme}`;
+        const tot = res.totals;
+        const roleMeta = {
+          spearhead: { label: '🔥 尖刀冲深队', cls: 'shiny' },
+          core: { label: '💎 中坚产晶队', cls: 'rank' },
+          filler: { label: '📦 凑次练级队', cls: '' },
+        };
+        const activeParts = [];
+        if (ugStatus.openWaitingThemes.length) {
+          activeParts.push(`空闲待派：<b>${ugStatus.openWaitingThemes.map((k) => `${thIcons[k] || ''}${thMap[k]?.name || k}`).join(' / ')}</b>`);
+        }
+        if (ugStatus.inFlightThemes.length) {
+          activeParts.push(`探索中：<b>${ugStatus.inFlightThemes.map((k) => `${thIcons[k] || ''}${thMap[k]?.name || k}`).join(' / ')}</b>`);
+        }
+        const activeBanner = activeParts.length
+          ? `<div style="margin-top:6px;font-size:12px;color:#7bd0ff;">📍 已读取存档坑位地形（${activeParts.join(' · ')}，空闲待派坑位已优先排在最前列）</div>`
+          : '';
+        const excludeBanner = applyExclude
+          ? `<div style="margin-top:4px;font-size:12px;color:var(--ok);">🛡️ 已按存档（巴黎日 ${esc(ugStatus.todayParis)}）自动排除 <b>${excludedCount}</b> 只占用精灵（今日已用 ${exclUsed} · 在途 ${exclFlight} · 糖果工厂 ${exclCandy}），从剩余 <b>${ugPool.length}</b> 只可用精灵中排出 ${res.teams.length} 队${isRemainMode ? `（对应今日剩余 ${ugStatus.remainingRuns}/${ugStatus.dailyMax} 次）` : ''}</div>`
+          : '';
+        const poolLabel = state.autoPoolMode === 'dex-max' ? '全图鉴满配（R5+满味+非神兽闪）'
+          : state.autoPoolMode === 'dex-r5' ? '全图鉴 R5'
+          : state.autoPoolMode === 'box' ? '我的存档盒子' : state.autoPoolMode;
+
+        wrap.innerHTML = `
+          <div class="scan-kpis">
+            <div class="kpi-card gold"><small>日均传说 / 超级晶洞（${res.teams.length} 队）</small><b>${tot.g3.toFixed(2)} / ${(tot.g4 || 0).toFixed(2)} 个</b></div>
+            <div class="kpi-card blue"><small>日均稀有晶洞 / 碎片</small><b>${tot.g2.toFixed(1)} 个 / ${Math.round(tot.shards)} 碎</b></div>
+            <div class="kpi-card ok"><small>日均总推进层数</small><b>${tot.cleared} 层</b></div>
+            <div class="kpi-card"><small>梯队构成（200+尖刀 / 120+中坚 / 凑次）</small><b>${tot.spearhead} / ${tot.core} / ${tot.filler}</b></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-hd">
+              <div>
+                <h2>⛏️ 地下通道${isRemainMode && state.autoPoolMode === 'box' ? '今日剩余' : '每日'} ${res.teams.length} 队最优编队 · ${esc(thName)} <span class="tag">${esc(poolLabel)}</span></h2>
+                <div class="muted small" style="margin-top:2px;">v0.6.0 规则：最深 1000 层（100F 起敌人带 R1~R5 等阶、250F 起每层多场野怪），每日满额 10 次 ×1.2 收益，每队限 1 只 Mega · 日均星桃果 ${tot.starf.toFixed(1)} 个 · 石板 ${tot.plate.toFixed(2)} 块</div>
+                ${activeBanner}
+                ${excludeBanner}
+              </div>
+              <span class="muted small">耗时 ${(ms / 1000).toFixed(2)} s</span>
+            </div>
+            <div class="farm-team-grid">
+              ${res.teams.map((t, idx) => {
+                const rm = roleMeta[t.role] || roleMeta.filler;
+                const l = t.stats.loot;
+                const tIcon = thIcons[t.themeKey] || '🗺️';
+                const waveLabel = res.isMultiTerrain ? `第${t.wave}轮 · ` : '';
+                return `
+                  <div class="rec-card">
+                    <div class="rec-hd">
+                      <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
+                        <span class="tag gem-tag">${tIcon} ${waveLabel}${esc(t.themeName)}（${t.themeTypes.map((x) => TYPES[x]?.name || x).join('/')}）</span>
+                        ${t.isActiveBay ? '<span class="tag new-clear">📍 当前已刷出</span>' : ''}
+                        <span class="tag ${rm.cls}">第 ${idx + 1} 队 · ${rm.label}</span>
+                        ${t.overflowSaved ? `<span class="tag new-clear" title="已接近满层上限，自动将溢出强宠留给下一队">释放溢出:${esc(DEX[t.overflowSaved.id]?.name)}</span>` : ''}
+                      </div>
+                      <span class="tag rank">${t.stats.startFloor}F → 均 ${t.stats.avgFloor.toFixed(0)}F</span>
+                    </div>
+                    <div class="kv-grid" style="margin-bottom:8px;">
+                      <div class="kv"><span>传说 / 超级 / 稀有晶洞</span><b>${l.g3.toFixed(2)} / ${(l.g4 || 0).toFixed(2)} / ${l.g2.toFixed(2)}</b></div>
+                      <div class="kv"><span>预估碎片 / 耗时</span><b>${Math.round(l.shards)} 碎 · ~${l.estMin}分</b></div>
+                      <div class="kv"><span>推进区间 / 守卫</span><b>${t.stats.minFloor}～${t.stats.maxFloor}F · ${t.stats.avgGuards.toFixed(1)}守</b></div>
+                      <div class="kv"><span>有效倍率(含×1.2) / 金币</span><b>×${l.bonus.toFixed(2)} · ${(l.money / 1000).toFixed(1)}k₽</b></div>
+                    </div>
+                    <div class="rec-mons">${t.mons.map((m) => monChipHtml(m)).join('')}</div>
+                    <div style="margin-top:8px;text-align:right;">
+                      <button class="btn ghost xs" data-apply-ug-custom="${idx}">🧪 套用到自定义细测</button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+          <div class="panel">
+            <div class="panel-hd"><h2>单宠地下通道综合战力榜（Top 18，含最擅长地形标注）</h2></div>
+            <div class="farm-rank-grid">
+              ${res.ranked.map((x, i) => `
+                <div class="advise-card" style="margin:0;">
+                  <div class="advise-card-hd">
+                    <b>#${i + 1} ${esc(DEX[x.mon.id]?.name)}</b>
+                    <span class="score-pill">${Math.round(x.score)}</span>
+                  </div>
+                  <div class="slot-tags">
+                    ${DEX[x.mon.id].types.map(typeChipHtml).join('')}
+                    ${x.bestThemeName ? `<span class="tag gem-tag">${thIcons[x.bestTheme] || ''}${esc(x.bestThemeName)}强</span>` : ''}
+                    <span class="tag">${esc(lvBadgeText(x.mon))}</span>
+                    <span class="tag rank">R${engine.rankOf(x.mon)}</span>
+                    ${x.mon.shiny ? '<span class="tag shiny">★</span>' : ''}
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+        wrap.querySelectorAll('[data-apply-ug-custom]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const t = state.lastFarmUgTeams[Number(btn.dataset.applyUgCustom)];
+            if (t) applyTeamToCustom(t.mons, t.themeKey, t.stats.startFloor);
+          });
+        });
+      } finally {
+        state.farmRunning = false;
+        $('#btn-run-farm').disabled = false;
+        $('#farm-progress').hidden = true;
+      }
+      return;
+    }
+
+    if (state.farmMode === 'tower') {
+      state.farmRunning = true;
+      state.farmCancelled = false;
+      $('#btn-run-farm').disabled = true;
+      $('#farm-progress').hidden = false;
+      $('#farm-progress-fill').style.width = '5%';
+      $('#farm-progress-text').textContent = '正在准备整箱对战塔队列…';
+      const t0 = performance.now();
+      try {
+        const res = await modes.simulateTowerCustomAsync(pool, {
+          weekMode: state.farmTowerWeekMode,
+          runs: state.farmTowerRuns,
+          isCancelled: () => state.farmCancelled,
+          onProgress: (pct, text) => {
+            $('#farm-progress-fill').style.width = pct + '%';
+            $('#farm-progress-text').textContent = text;
+          },
+        });
+        if (!res || state.farmCancelled) return;
+        state.lastFarmTowerRoster = res.rosterPreview || [];
+        const ms = Math.round(performance.now() - t0);
+        const modeLbl = res.weekMode === 'multi-week' ? '多周随机泛用均值' : `本周实塔（${res.weekKey}）`;
+        const poolLabel = state.autoPoolMode === 'dex-max' ? '全图鉴满配（R5+满味+非神兽闪）'
+          : state.autoPoolMode === 'dex-r5' ? '全图鉴 R5'
+          : state.autoPoolMode === 'box' ? '我的存档盒子' : state.autoPoolMode;
+        const failHtml = res.topFailBands.length
+          ? res.topFailBands.map((b) => `<span class="tag ban">${esc(b.band)}（${b.theme.map((t) => TYPES[t]?.name || t).join('/')}） ${(b.pct * 100).toFixed(0)}%${b.bossFails ? ` · 含Boss ${b.bossFails}次` : ''}</span>`).join(' ')
+          : '<span class="tag new-clear">全部打穿 260 层！</span>';
+
+        wrap.innerHTML = `
+          <div class="scan-kpis">
+            <div class="kpi-card gold"><small>中位层数（${res.runs} 场）</small><b>${res.medianFloor} 层</b></div>
+            <div class="kpi-card ok"><small>平均层数（最低～最高）</small><b>${res.avgFloor.toFixed(1)} 层 <span class="muted small">(${res.minFloor}～${res.maxFloor})</span></b></div>
+            <div class="kpi-card blue"><small>周均总 BP（逐层 + 里程碑）</small><b>${Math.round(res.avgTotalBp)} BP</b></div>
+            <div class="kpi-card"><small>周均里程碑蛋（80/150/200F）</small><b>${res.avgEggs.toFixed(2)} 颗</b></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-hd">
+              <div>
+                <h2>🗼 对战塔整箱推层报告 · ${esc(modeLbl)} <span class="tag">${esc(poolLabel)}</span></h2>
+                <div class="muted small" style="margin-top:2px;">参战去重物种 ${res.rosterCount} 种（其中 Lv.90+ 可打 35F+ 共 ${res.lv90Count} 种）· 场均阵亡 ${res.avgKoCount.toFixed(1)} 只 · 逐层 ${Math.round(res.avgFloorBp)} BP + 里程碑 ${Math.round(res.avgStepBp)} BP</div>
+              </div>
+              <div class="hd-btns">
+                <button class="btn ghost small" id="btn-apply-tower-custom">🧪 载入前 12 主力到自定义</button>
+                <span class="muted small">耗时 ${(ms / 1000).toFixed(2)} s</span>
+              </div>
+            </div>
+            <div class="kv-grid" style="margin-bottom:8px;">
+              <div class="kv"><span>25%～75% 分位区间</span><b>${res.p25Floor}F ～ ${res.p75Floor}F</b></div>
+              <div class="kv"><span>80F(1蛋) / 100F(金框) 达成率</span><b>${(res.reach80Rate * 100).toFixed(0)}% / ${(res.reach100Rate * 100).toFixed(0)}%</b></div>
+              <div class="kv"><span>150F(2蛋) / 200F(3蛋) 达成率</span><b>${(res.reach150Rate * 100).toFixed(0)}% / ${(res.reach200Rate * 100).toFixed(0)}%</b></div>
+              <div class="kv"><span>存档对战塔历史最高</span><b>${state.save?.raw?.tower?.top || state.save?.raw?.tower?.best?.floor || '—'} 层</b></div>
+            </div>
+            <div class="dist-bars" style="grid-template-columns:repeat(5,minmax(0,1fr));">
+              ${res.buckets.map((b) => `
+                <div class="dist-col">
+                  <span class="muted">${b.label}</span>
+                  <b>${(b.pct * 100).toFixed(1)}%</b>
+                  <div class="dist-bar-bg"><i style="width:${(b.pct * 100).toFixed(1)}%"></i></div>
+                </div>
+              `).join('')}
+            </div>
+            <div style="margin-top:10px;font-size:12px;"><span class="muted">高频翻车层段与主题：</span> ${failHtml}</div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-hd"><h2>🔥 本箱推塔核心 MVP 贡献榜（Top 12）</h2></div>
+            <div class="farm-rank-grid">
+              ${res.topMvps.map((x, i) => `
+                <div class="advise-card" style="margin:0;">
+                  <div class="advise-card-hd">
+                    <b>#${i + 1} ${esc(DEX[x.id]?.name)}</b>
+                    <span class="score-pill">${x.avgKoFloor ? `均倒 ${Math.round(x.avgKoFloor)}F` : '全程存活'}</span>
+                  </div>
+                  <div class="slot-tags">
+                    ${DEX[x.id].types.map(typeChipHtml).join('')}
+                    <span class="tag">Lv.${x.level}</span>
+                    <span class="tag rank">R${x.rank}</span>
+                    ${x.shiny ? '<span class="tag shiny">★</span>' : ''}
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-hd">
+              <h2>📋 本周（${esc(res.weekKey)}）1～200F 每 10 层双属性主题 &amp; 首发 18 顺位</h2>
+              <span class="muted small">首发按 6 维属性总和降序 + 物种去重（前 6 先上，倒下自动替补）</span>
+            </div>
+            <div class="rec-mons" style="margin-bottom:10px;">${res.rosterPreview.map((m, idx) => monChipHtml(m, `#${idx + 1}`)).join('')}</div>
+            <div class="farm-rank-grid">
+              ${res.weekThemes.map((wt) => `
+                <div class="advise-card" style="margin:0;padding:7px 9px;">
+                  <div class="advise-card-hd" style="margin-bottom:4px;">
+                    <b>${wt.from}～${wt.to}F</b>
+                    ${[80, 150, 200].includes(wt.to) ? '<span class="tag new-clear">🥚蛋层</span>' : wt.to === 100 ? '<span class="tag shiny">🏆金框</span>' : '<span class="muted small">Boss</span>'}
+                  </div>
+                  <div style="display:flex;gap:4px;">${wt.theme.map(typeChipHtml).join('')}</div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+        $('#btn-apply-tower-custom')?.addEventListener('click', () => {
+          applyTeamToCustom(state.lastFarmTowerRoster.slice(0, 12));
+        });
+      } finally {
+        state.farmRunning = false;
+        $('#btn-run-farm').disabled = false;
+        $('#farm-progress').hidden = true;
+      }
+      return;
+    }
+
+    wrap.innerHTML = '<div class="panel"><div class="empty-hint">正在按 1:1 真实规则计算最优阵容…</div></div>';
+
+    setTimeout(() => {
+      const t0 = performance.now();
+      if (state.farmMode === 'candy') {
+        const res = modes.recommendCandyTeam(pool, state.farmCandyType, {
+          runs: state.farmCandyType === 'all' ? 2 : 8,
+        });
+        state.lastFarmCandyMons = res.mons;
+        const ms = Math.round(performance.now() - t0);
+        const tpName = state.farmCandyType === 'all' ? '全 18 属性综合通用' : `${TYPES[state.farmCandyType]?.name || state.farmCandyType}属性日`;
+        const st = res.stats;
+        wrap.innerHTML = `
+          <div class="panel">
+            <div class="panel-hd">
+              <h2>🍬 糖果工厂推荐 6 宠队 · ${esc(tpName)}</h2>
+              <div class="hd-btns">
+                <button class="btn ghost small" id="btn-apply-candy-custom">🧪 套用到自定义细测</button>
+                <span class="muted small">耗时 ${ms} ms</span>
+              </div>
+            </div>
+            <div class="scan-kpis" style="margin-bottom:12px;">
+              <div class="kpi-card ok"><small>预期推进层数</small><b>${st.avgFloor.toFixed(1)} 层</b></div>
+              <div class="kpi-card gold"><small>Big 大糖果（100万 XP）</small><b>${st.avgBig.toFixed(1)} 颗</b></div>
+              <div class="kpi-card blue"><small>神奇糖果（日限 25）</small><b>${st.avgRare.toFixed(1)} 颗</b></div>
+              <div class="kpi-card"><small>总预估经验 XP</small><b>${(st.avgXp / 1e6).toFixed(1)} M</b></div>
+            </div>
+            <div class="rec-mons">${res.mons.map((m) => monChipHtml(m)).join('')}</div>
+          </div>
+          <div class="panel">
+            <div class="panel-hd"><h2>单宠糖果工厂适配榜（Top 18）</h2></div>
+            <div class="farm-rank-grid">
+              ${res.ranked.map((x, i) => `
+                <div class="advise-card" style="margin:0;">
+                  <div class="advise-card-hd">
+                    <b>#${i + 1} ${esc(DEX[x.mon.id]?.name)}</b>
+                    <span class="score-pill">${Math.round(x.score)}</span>
+                  </div>
+                  <div class="slot-tags">
+                    ${DEX[x.mon.id].types.map(typeChipHtml).join('')}
+                    <span class="tag">Lv.${x.mon.level}</span>
+                    <span class="tag rank">R${engine.rankOf(x.mon)}</span>
+                    ${x.mon.shiny ? '<span class="tag shiny">★</span>' : ''}
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+        if ($('#btn-apply-candy-custom')) {
+          $('#btn-apply-candy-custom').addEventListener('click', () => {
+            applyTeamToCustom(state.lastFarmCandyMons);
+          });
+        }
+      } else {
+        const res = modes.recommendBlocBossTeam(pool, {
+          bossId: state.farmBlocBoss,
+          taste: state.farmBlocTaste,
+          runs: state.farmBlocBoss === 'all' ? 2 : 12,
+        });
+        const ms = Math.round(performance.now() - t0);
+        const st = res.stats;
+        const bName = state.farmBlocBoss === 'all' ? '全 16 只首领综合' : (DEX[Number(state.farmBlocBoss)]?.name || state.farmBlocBoss);
+        const totalDealt = st.perMon.reduce((a, m) => a + m.avgDealt, 0) || 1;
+        const rows = [...st.perMon].sort((a, b) => b.avgDealt - a.avgDealt).map((pm, idx) => {
+          const share = (pm.avgDealt / totalDealt) * 100;
+          const mObj = res.mons.find((x) => x.uid === pm.uid);
+          return `
+            <tr>
+              <td>#${idx + 1} <b>${esc(DEX[pm.id]?.name)}</b> <span class="muted">R${mObj ? engine.rankOf(mObj) : 0}${mObj?.shiny ? '★' : ''}</span></td>
+              <td>${DEX[pm.id].types.map(typeChipHtml).join(' ')}</td>
+              <td>
+                <div>${Math.round(pm.avgDealt).toLocaleString()} <span class="muted">(${share.toFixed(1)}%)</span></div>
+                <div class="bar-mini"><i style="width:${Math.min(100, share * 2.5).toFixed(1)}%"></i></div>
+              </td>
+              <td>${(pm.koRate * 100).toFixed(0)}%</td>
+            </tr>
+          `;
+        }).join('');
+
+        wrap.innerHTML = `
+          <div class="panel">
+            <div class="panel-hd">
+              <h2>🧊 方块首领推荐 10 宠队 · ${esc(bName)}</h2>
+              <span class="muted small">耗时 ${ms} ms · 1:1 实时 150 秒引擎</span>
+            </div>
+            <div class="scan-kpis" style="margin-bottom:12px;">
+              <div class="kpi-card ok"><small>预期突破阶数</small><b>阶 ${st.avgStep.toFixed(1)} (${esc(st.stepName)})</b></div>
+              <div class="kpi-card gold"><small>单日普通方块</small><b>${st.avgGot.toFixed(1)} 个</b></div>
+              <div class="kpi-card blue"><small>彩虹方块（mystery）</small><b>${st.avgRb.toFixed(2)} 个</b></div>
+              <div class="kpi-card"><small>150 秒场均总伤害</small><b>${Math.round(st.avgDmg).toLocaleString()}</b></div>
+            </div>
+            <table class="meter-table">
+              <thead><tr><th>10 宠出场顺位</th><th>属性</th><th>150 秒场均输出</th><th>阵亡率</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
+        `;
+      }
+    }, 10);
+  }
+
+  /* ---------------- 视图 4：推荐养成（闪光 / 进阶 / 喂口味 ROI） ---------------- */
+
+  function renderAdviseSubControls() {
+    const wrap = $('#advise-sub-controls');
+    const g = state.adviseGoal;
+    if (g === 'elite-boss') {
+      wrap.innerHTML = `
+        <label class="field">
+          <span>目标神兽</span>
+          <select id="adv-boss-key">
+            ${DATA.bosses.map((b) => `<option value="${b.key}" ${b.key === state.adviseBossKey ? 'selected' : ''}>${esc(b.name)}（${esc(b.zoneName)}）</option>`).join('')}
+          </select>
+        </label>
+        <label class="field">
+          <span>目标难度</span>
+          <select id="adv-tier">
+            <option value="0" ${state.adviseTier === 0 ? 'selected' : ''}>普通传说战</option>
+            ${[1, 2, 3, 4, 5].map((t) => `<option value="${t}" ${state.adviseTier === t ? 'selected' : ''}>精英 ${TIER_ROMAN[t]}</option>`).join('')}
+          </select>
+        </label>
+        <div class="muted small" style="align-self:center;">提示：自动以当前 Box 最强阵容为基准，同时检测主力与潜力替补升级后的胜率提升。</div>
+      `;
+      $('#adv-boss-key').addEventListener('change', (e) => { state.adviseBossKey = e.target.value; });
+      $('#adv-tier').addEventListener('change', (e) => { state.adviseTier = Number(e.target.value); });
+    } else if (g === 'elite-league') {
+      if (state.adviseTier < 1) state.adviseTier = 1;
+      wrap.innerHTML = `
+        <label class="field">
+          <span>目标精英联盟</span>
+          <select id="adv-league-key">
+            ${LEAGUES.map((l) => `<option value="${l.key}" ${l.key === state.adviseLeagueKey ? 'selected' : ''}>🏆 ${esc(l.name)}</option>`).join('')}
+          </select>
+        </label>
+        <label class="field">
+          <span>目标难度</span>
+          <select id="adv-tier">
+            ${[1, 2, 3, 4, 5].map((t) => `<option value="${t}" ${state.adviseTier === t ? 'selected' : ''}>精英 ${TIER_ROMAN[t]}</option>`).join('')}
+          </select>
+        </label>
+        <div class="muted small" style="align-self:center;">提示：评估每项养成对全联盟 5～6 场连战通关率及最弱卡点关的真实提升。</div>
+      `;
+      $('#adv-league-key').addEventListener('change', (e) => { state.adviseLeagueKey = e.target.value; });
+      $('#adv-tier').addEventListener('change', (e) => { state.adviseTier = Number(e.target.value); });
+    } else if (g === 'underground') {
+      wrap.innerHTML = `
+        <label class="field">
+          <span>地下通道主题</span>
+          <select id="adv-ug-theme">
+            <option value="all" ${state.adviseUgTheme === 'all' ? 'selected' : ''}>全部 6 主题综合</option>
+            ${DATA.underground.THEMES.map((th) => `<option value="${th.key}" ${th.key === state.adviseUgTheme ? 'selected' : ''}>${esc(th.name)}</option>`).join('')}
+          </select>
+        </label>
+        <label class="field">
+          <span>起始层数</span>
+          <select id="adv-ug-start">
+            ${[1, 25, 50, 75, 100, 150].map((fl) => `<option value="${fl}" ${fl === state.adviseUgStart ? 'selected' : ''}>第 ${fl} 层起</option>`).join('')}
+          </select>
+        </label>
+        <div class="muted small" style="align-self:center;">按预期推进层数与守卫碎片增量排序。</div>
+      `;
+      $('#adv-ug-theme').addEventListener('change', (e) => { state.adviseUgTheme = e.target.value; });
+      $('#adv-ug-start').addEventListener('change', (e) => { state.adviseUgStart = Number(e.target.value); });
+    } else if (g === 'candy') {
+      wrap.innerHTML = `
+        <label class="field">
+          <span>糖果工厂属性日</span>
+          <select id="adv-candy-type">
+            <option value="all" ${state.adviseCandyType === 'all' ? 'selected' : ''}>全 18 属性综合</option>
+            ${Object.values(TYPES).map((t) => `<option value="${t.key}" ${t.key === state.adviseCandyType ? 'selected' : ''}>${esc(t.name)}属性日</option>`).join('')}
+          </select>
+        </label>
+        <div class="muted small" style="grid-column:span 2;align-self:center;">按预期 Big 大糖果、神奇糖果及总 XP 奖励增量排序。</div>
+      `;
+      $('#adv-candy-type').addEventListener('change', (e) => { state.adviseCandyType = e.target.value; });
+    } else if (g === 'tower') {
+      wrap.innerHTML = `
+        <label class="field">
+          <span>对战塔周种子</span>
+          <select id="adv-tower-week-mode">
+            <option value="week" ${state.adviseTowerWeekMode === 'week' ? 'selected' : ''}>本周实塔（${esc(modes.towerWeekKey())}）</option>
+            <option value="multi-week" ${state.adviseTowerWeekMode === 'multi-week' ? 'selected' : ''}>多周随机泛用均值（跨多周主题）</option>
+          </select>
+        </label>
+        <div class="muted small" style="grid-column:span 2;align-self:center;">基于整箱车轮战同种子对照：评估前排主力与高种族潜力宠「补闪光 / 升 Rank+1 / 喂满口味」后整箱推塔层数、BP 与蛋收益的真实提升。</div>
+      `;
+      $('#adv-tower-week-mode').addEventListener('change', (e) => { state.adviseTowerWeekMode = e.target.value; });
+    } else {
+      wrap.innerHTML = `
+        <label class="field">
+          <span>方块首领</span>
+          <select id="adv-bloc-boss">
+            <option value="all" ${state.adviseBlocBoss === 'all' ? 'selected' : ''}>全 16 只首领综合</option>
+            ${DATA.blocBoss.BOSSES.map((id) => `<option value="${id}" ${String(id) === String(state.adviseBlocBoss) ? 'selected' : ''}>${esc(DEX[id]?.name || id)}</option>`).join('')}
+          </select>
+        </label>
+        <label class="field">
+          <span>口味日</span>
+          <select id="adv-bloc-taste">
+            <option value="all" ${state.adviseBlocTaste === 'all' ? 'selected' : ''}>🌈 周末彩虹全味</option>
+            <option value="single-avg" ${state.adviseBlocTaste === 'single-avg' ? 'selected' : ''}>平日五味均值</option>
+            <option value="atk" ${state.adviseBlocTaste === 'atk' ? 'selected' : ''}>🔴 攻击口味</option>
+            <option value="def" ${state.adviseBlocTaste === 'def' ? 'selected' : ''}>🟡 防御口味</option>
+            <option value="spa" ${state.adviseBlocTaste === 'spa' ? 'selected' : ''}>🔵 特攻口味</option>
+            <option value="spd" ${state.adviseBlocTaste === 'spd' ? 'selected' : ''}>🟢 特防口味</option>
+            <option value="spe" ${state.adviseBlocTaste === 'spe' ? 'selected' : ''}>🩷 速度口味</option>
+          </select>
+        </label>
+        <div class="muted small" style="align-self:center;">按普通方块、彩虹方块及 150 秒总伤害增量排序。</div>
+      `;
+      $('#adv-bloc-boss').addEventListener('change', (e) => { state.adviseBlocBoss = e.target.value; });
+      $('#adv-bloc-taste').addEventListener('change', (e) => { state.adviseBlocTaste = e.target.value; });
+    }
+  }
+
+  async function runAdviseAnalysis() {
+    if (state.adviseRunning) return;
+    if (state.autoPoolMode === 'box' && !state.box.length) {
+      openImportModal();
+      return;
+    }
+    const pool = getAutoPool();
+    if (!pool.length) { alert('候选池为空，请先导入存档。'); return; }
+
+    state.adviseRunning = true;
+    state.adviseCancelled = false;
+    $('#btn-run-advise').disabled = true;
+    $('#btn-cancel-advise').hidden = false;
+    $('#advise-progress').hidden = false;
+    $('#advise-progress-fill').style.width = '5%';
+
+    const savedGems = state.save?.raw?.under?.gems || null;
+    try {
+      const res = await advisor.analyzeUpgradesAsync(pool, {
+        goal: state.adviseGoal,
+        bossKey: state.adviseBossKey,
+        leagueKey: state.adviseLeagueKey,
+        eliteTier: state.adviseTier,
+        themeKey: state.adviseUgTheme,
+        startFloor: state.adviseUgStart,
+        typeKey: state.adviseCandyType,
+        bossId: state.adviseBlocBoss,
+        taste: state.adviseBlocTaste,
+        weekMode: state.adviseTowerWeekMode,
+        savedGems,
+        isCancelled: () => state.adviseCancelled,
+        onProgress: (pct, text) => {
+          $('#advise-progress-fill').style.width = pct + '%';
+          $('#advise-progress-text').textContent = text;
+        },
+      });
+      if (res && !state.adviseCancelled) {
+        state.lastAdvise = res;
+        renderAdviseResults();
+      }
+    } finally {
+      state.adviseRunning = false;
+      $('#btn-run-advise').disabled = false;
+      $('#btn-cancel-advise').hidden = true;
+      $('#advise-progress').hidden = true;
+    }
+  }
+
+  function renderAdviseResults() {
+    const wrap = $('#advise-result-wrap');
+    const r = state.lastAdvise;
+    if (!r) return;
+
+    const rankList = state.adviseRankSort === 'roi' ? r.rankByRoi : r.rankRecs;
+    const roleTag = (it) => it.inTeam
+      ? '<span class="tag rank">主力</span>'
+      : `<span class="tag">替补→换${esc(DEX[it.replaced?.id]?.name || '')}</span>`;
+
+    wrap.innerHTML = `
+      <div class="panel">
+        <div class="panel-hd">
+          <div>
+            <h2>基准参考 · ${esc(r.goalTitle)}</h2>
+            <div class="muted small" style="margin-top:2px;">${esc(r.baseSummary)}</div>
+          </div>
+          <div class="rec-mons">${r.baseTeam.map((m) => monChipHtml(m)).join('')}</div>
+        </div>
+      </div>
+
+      <div class="advise-cols">
+        <!-- 1. 闪光推荐 -->
+        <div class="panel">
+          <div class="panel-hd">
+            <h2>✨ 推荐刷闪 / 孵闪榜</h2>
+            <span class="muted small">+10% 全属性</span>
+          </div>
+          ${r.shinyRecs.length ? r.shinyRecs.map((it, idx) => `
+            <div class="advise-card">
+              <div class="advise-card-hd">
+                <span><b>#${idx + 1} ${esc(DEX[it.mon.id]?.name)}</b> <span class="muted">R${engine.rankOf(it.mon)}</span></span>
+                <span>
+                  ${roleTag(it)}
+                  ${it.breedable ? '<span class="tag new-clear">可培育屋孵蛋</span>' : '<span class="tag legend">不可孵蛋</span>'}
+                </span>
+              </div>
+              <div class="advise-delta">${esc(it.deltaText)}</div>
+              <div class="advise-sub">${DEX[it.mon.id].types.map(typeChipHtml).join(' ')}</div>
+            </div>
+          `).join('') : '<div class="empty-hint">当前主力与候选已全部闪光，或单只补闪对当前目标无明显增量。</div>'}
+        </div>
+
+        <!-- 2. 进阶 Rank 推荐 -->
+        <div class="panel">
+          <div class="panel-hd">
+            <h2>💎 推荐进阶 Rank 榜</h2>
+            <div class="preset-btns">
+              <button class="reg-btn ${state.adviseRankSort === 'total' ? 'active' : ''}" data-rsort="total">按总提升</button>
+              <button class="reg-btn ${state.adviseRankSort === 'roi' ? 'active' : ''}" data-rsort="roi">按单宝石性价比</button>
+            </div>
+          </div>
+          ${rankList.length ? rankList.map((it, idx) => {
+            const g = it.gemInfo;
+            const affordTag = g.canAfford === true
+              ? `<span class="tag new-clear">库存够(${g.have}/${g.need})</span>`
+              : g.canAfford === false
+                ? `<span class="tag ban">缺 ${g.need - g.have} 颗(${g.have}/${g.need})</span>`
+                : `<span class="tag">需 ${g.need} 颗</span>`;
+            return `
+              <div class="advise-card">
+                <div class="advise-card-hd">
+                  <span><b>#${idx + 1} ${esc(DEX[it.mon.id]?.name)}</b> <span class="tag rank">R${g.curRank} → R${g.nextRank}</span></span>
+                  <span>${roleTag(it)} ${affordTag}</span>
+                </div>
+                <div class="advise-delta">${esc(it.deltaText)}</div>
+                <div class="advise-sub">消耗：${esc(g.gemLabel)} × ${g.need}</div>
+              </div>
+            `;
+          }).join('') : '<div class="empty-hint">主力均已满阶 R5，或单次进阶对当前目标无明显增量。</div>'}
+        </div>
+
+        <!-- 3. 喂口味推荐 -->
+        <div class="panel">
+          <div class="panel-hd">
+            <h2>🍬 推荐喂口味（Pokébloc）榜</h2>
+            <span class="muted small">至高 +20% 关键属性</span>
+          </div>
+          ${r.tasteRecs.length ? r.tasteRecs.map((it, idx) => `
+            <div class="advise-card">
+              <div class="advise-card-hd">
+                <span><b>#${idx + 1} ${esc(DEX[it.mon.id]?.name)}</b> <span class="muted">R${engine.rankOf(it.mon)}</span></span>
+                <span>${roleTag(it)}</span>
+              </div>
+              <div class="advise-delta">${esc(it.deltaText)}</div>
+              <div class="advise-sub">
+                <div>当前：${esc(engine.tasteSummary(it.mon.taste))}</div>
+                <div style="color:#ffd670;margin-top:2px;">建议：${esc(it.tasteLabel)}</div>
+              </div>
+            </div>
+          `).join('') : '<div class="empty-hint">主力口味已接近最优，或喂味对当前目标无明显增量。</div>'}
+        </div>
+      </div>
+    `;
+
+    wrap.querySelectorAll('[data-rsort]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.adviseRankSort = btn.dataset.rsort;
+        renderAdviseResults();
+      });
+    });
+  }
+
+  /* ---------------- 底部盒子 / 图鉴挑选器 ---------------- */
+
+  function invalidateScoreCache() {
+    state.scoreCacheKey = '';
+    state.scoreCache.clear();
+  }
+
+  function getCachedScore(mon) {
+    const isLg = isLeagueMode();
+    const key = `${state.targetKind}|${state.targetKey}|${state.eliteTier}|${state.weather}|${state.isNight}`;
+    if (state.scoreCacheKey !== key) {
+      state.scoreCacheKey = key;
+      state.scoreCache.clear();
+    }
+    const mKey = `${mon.uid}|${mon.id}|${mon.level}|${mon.rank || 0}|${mon.shiny ? 1 : 0}`;
+    if (!state.scoreCache.has(mKey)) {
+      if (isLg) {
+        state.scoreCache.set(mKey, engine.scoreMonAgainstLeague(mon, currentLeague(), {
+          eliteTier: Math.max(1, state.eliteTier),
+          isNight: state.isNight,
+        }));
+      } else {
+        state.scoreCache.set(mKey, engine.scoreMonAgainstBoss(mon, currentBoss(), {
+          eliteTier: state.eliteTier,
+          isNight: state.isNight,
+          weather: state.weather || null,
+        }));
+      }
+    }
+    return state.scoreCache.get(mKey);
+  }
+
+  function renderPicker() {
+    const grid = $('#picker-grid');
+    $('#box-count-badge').textContent = state.box.length;
+    const q = state.pickerSearch.trim().toLowerCase();
+
+    let sourceList;
+    if (state.pickerTab === 'box') {
+      if (!state.box.length) {
+        grid.innerHTML = `<div class="empty-hint" style="grid-column:1/-1;">尚未导入存档。点击右上角「导入游戏存档」，或切换到「手动自选 / 全图鉴」标签自由配队。</div>`;
+        return;
+      }
+      sourceList = effectiveBox().filter((m) => state.includeAway || m._source === 'pc');
+    } else {
+      sourceList = Object.values(DEX).map((d) => ({
+        uid: `dex_${d.id}`,
+        id: d.id,
+        level: 100,
+        shiny: false,
+        rank: 0,
+        taste: null,
+        _source: 'dex',
+      }));
+    }
+
+    const filtered = sourceList.filter((m) => {
+      const d = DEX[m.id];
+      if (!d) return false;
+      if (state.shinyOnly && !m.shiny) return false;
+      if (state.noLegend && d.legend) return false;
+      if (!q) return true;
+      return d.name.toLowerCase().includes(q) ||
+        String(d.id).includes(q) ||
+        d.types.some((t) => (TYPES[t]?.name || t).toLowerCase().includes(q));
+    });
+
+    const sortMode = state.pickerSort;
+    const decorated = filtered.map((m) => {
+      const d = DEX[m.id];
+      const bst = d.stats.hp + d.stats.atk + d.stats.def + d.stats.spa + d.stats.spd + d.stats.spe;
+      const sc = sortMode === 'boss' ? getCachedScore(m) : null;
+      return { m, d, bst, sc };
+    });
+
+    decorated.sort((a, b) => {
+      if (sortMode === 'boss') return b.sc.totalScore - a.sc.totalScore;
+      if (sortMode === 'rank') return (engine.rankOf(b.m) - engine.rankOf(a.m)) || (b.m.level - a.m.level) || (b.bst - a.bst);
+      if (sortMode === 'level') return (b.m.level - a.m.level) || (engine.rankOf(b.m) - engine.rankOf(a.m)) || (b.bst - a.bst);
+      if (sortMode === 'bst') return b.bst - a.bst;
+      return a.d.id - b.d.id;
+    });
+
+    const teamUids = new Set(state.team.map((x) => x.uid));
+    const shown = decorated.slice(0, 120);
+    const isLg = isLeagueMode();
+
+    grid.innerHTML = shown.map(({ m, d, sc }) => {
+      const scoreObj = sc || getCachedScore(m);
+      const inTeam = teamUids.has(m.uid);
+      const srcTag = m._source === 'pension' ? '<span class="tag">培育屋</span>' : m._source === 'under' ? '<span class="tag">地下</span>' : '';
+      const footLeft = isLg
+        ? `联盟均势 ${scoreObj.avgRatio.toFixed(2)}×`
+        : `${scoreObj.bestMoveKey ? MOVES[scoreObj.bestMoveKey]?.name : '—'}${scoreObj.statusMoveKey ? ' · ' + MOVES[scoreObj.statusMoveKey]?.name : ''}`;
+      return `
+        <div class="mon-card ${inTeam ? 'in-team' : ''}" data-pick-uid="${esc(m.uid)}" data-pick-id="${m.id}">
+          <div class="mon-card-hd">
+            <b>${esc(d.name)}</b>
+            <span class="score-pill" title="对当前目标单宠启发评分">评 ${Math.round(scoreObj.totalScore).toLocaleString()}</span>
+          </div>
+          <div class="slot-tags">
+            ${d.types.map(typeChipHtml).join('')}
+            <span class="tag">${esc(lvBadgeText(m))}</span>
+            ${engine.rankOf(m) > 0 ? `<span class="tag rank">R${engine.rankOf(m)}</span>` : ''}
+            ${m.shiny ? '<span class="tag shiny">★</span>' : ''}
+            ${d.legend ? '<span class="tag legend">神兽</span>' : ''}
+            ${srcTag}
+          </div>
+          <div class="muted" style="font-size:11px;display:flex;justify-content:space-between;">
+            <span>${esc(footLeft)}</span>
+            <span>${inTeam ? '✓ 已在队' : '+ 加入'}</span>
+          </div>
+        </div>
+      `;
+    }).join('') || '<div class="empty-hint" style="grid-column:1/-1;">没有匹配的宝可梦。</div>';
+
+    if (decorated.length > shown.length) {
+      grid.insertAdjacentHTML('beforeend', `<div class="muted small" style="grid-column:1/-1;text-align:center;padding:8px;">仅展示前 ${shown.length} 条（共 ${decorated.length} 条），可用搜索框进一步筛选。</div>`);
+    }
+
+    grid.querySelectorAll('.mon-card').forEach((card) => {
+      card.addEventListener('click', () => {
+        const uid = card.dataset.pickUid;
+        const id = Number(card.dataset.pickId);
+        const existIdx = state.team.findIndex((x) => x.uid === uid);
+        if (existIdx >= 0 && state.pickerTab === 'box') {
+          state.team.splice(existIdx, 1);
+        } else {
+          if (state.team.length >= C.TEAM_SIZE) {
+            alert(`队伍已满 ${C.TEAM_SIZE} 只，请先移出一只再添加。`);
+            return;
+          }
+          if (state.pickerTab === 'box') {
+            const orig = effectiveBox().find((x) => x.uid === uid);
+            if (orig) state.team.push(cloneMon(orig, orig.uid));
+          } else {
+            state.team.push(cloneMon({ id, level: 100, rank: 0, shiny: false }));
+          }
+        }
+        state.lastSim = null;
+        renderTeamSlots();
+        renderTargetDetail();
+        renderPicker();
+        renderSimResult();
+      });
+    });
+  }
+
+  /* ---------------- 存档导入弹窗 ---------------- */
+
+  function openImportModal() {
+    $('#import-err').hidden = true;
+    $('#import-modal').hidden = false;
+  }
+  function closeImportModal() { $('#import-modal').hidden = true; }
+
+  const SAVE_CACHE_KEY = 'pc-boss-sim-last-save-v1';
+
+  function formatSavedTime(ts) {
+    if (!ts) return '';
+    const d = new Date(ts);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function persistSaveCache(rawText) {
+    try {
+      const payload = JSON.stringify({ raw: rawText, savedAt: Date.now() });
+      localStorage.setItem(SAVE_CACHE_KEY, payload);
+    } catch (_) { /* ignore quota / private mode */ }
+  }
+
+  function loadCachedSave() {
+    try {
+      const s = localStorage.getItem(SAVE_CACHE_KEY);
+      if (!s) return null;
+      const obj = JSON.parse(s);
+      return obj && typeof obj.raw === 'string' ? obj : null;
+    } catch (_) { return null; }
+  }
+
+  function applyImportedSave(rawText, opts = {}) {
+    try {
+      const unpacked = EngineMod.unpackSave(rawText);
+      if (!unpacked.mons.length) throw new Error('存档里未读取到任何宝可梦，请确认粘贴的是完整的 gachamon-save-v1 JSON。');
+      state.save = unpacked;
+      engine.setShinyDexSave(unpacked.raw || null);
+      state.box = unpacked.mons.filter((m) => DEX[m.id]);
+      state.pickerTab = 'box';
+      state.autoPoolMode = 'box';
+      state.customPickerSrc = 'box';
+      if ($('#custom-picker-src')) $('#custom-picker-src').value = 'box';
+      syncPoolModeUI();
+      renderCustomSuggestions();
+      $('#btn-load-active-team').disabled = false;
+
+      if (!opts.skipPersist && !opts.isDemo) persistSaveCache(rawText);
+
+      const tName = unpacked.trainer?.name || '训练家';
+      const timeStr = opts.savedAt ? ` · 缓存 ${formatSavedTime(opts.savedAt)}` : (!opts.isDemo ? ` · 已记忆 ${formatSavedTime(Date.now())}` : '');
+      const pill = $('#save-pill');
+      pill.textContent = `${tName} · 盒子 ${state.box.length} 只${timeStr}`;
+      pill.className = 'pill ok';
+
+      // 自动根据存档同步地下通道已解锁的最高起始层与今日剩余/每日次数（基础 8 + 槽位增量）
+      const ugBest = unpacked.raw?.under?.best || 0;
+      const unlockedStarts = [1, 25, 50, 75, 100, 150].filter((sf) => sf === 1 || ugBest >= sf);
+      const maxSf = unlockedStarts[unlockedStarts.length - 1] || 1;
+      if (ugBest > 0) {
+        state.farmUgMaxStart = maxSf;
+        if ($('#farm-ug-max-start')) $('#farm-ug-max-start').value = String(maxSf);
+      }
+      const ugStatus = getUndergroundUsageStatus();
+      if (ugStatus.sentToday > 0 && ugStatus.remainingRuns > 0) {
+        state.farmUgTeams = 'remain';
+        if ($('#farm-ug-teams')) $('#farm-ug-teams').value = 'remain';
+      } else if ([8, 9, 10].includes(ugStatus.dailyMax)) {
+        state.farmUgTeams = ugStatus.dailyMax;
+        if ($('#farm-ug-teams')) $('#farm-ug-teams').value = String(ugStatus.dailyMax);
+      }
+      renderUndergroundStatusBar();
+
+      if (!state.team.length) loadActiveTeamFromSave();
+
+      $('#picker-tabs').querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === 'box'));
+      renderGemFilterSelects();
+      renderTargetList();
+      renderTargetDetail();
+      invalidateScoreCache();
+      renderPicker();
+      renderScanResults();
+      closeImportModal();
+    } catch (err) {
+      const el = $('#import-err');
+      el.hidden = false;
+      el.textContent = '导入失败：' + (err?.message || String(err));
+    }
+  }
+
+  function loadActiveTeamFromSave() {
+    if (!state.save) return;
+    let uids = [];
+    if (isLeagueMode()) {
+      const lg = currentLeague();
+      uids = state.save.eventTeams?.['league:' + lg.region] || state.save.team || [];
+    } else {
+      const boss = currentBoss();
+      uids = state.save.eventTeams?.['zone:' + boss.zoneId] || state.save.team || [];
+    }
+    const effBox = effectiveBox();
+    const found = uids.map((u) => effBox.find((m) => m.uid === u)).filter(Boolean).slice(0, C.TEAM_SIZE);
+    if (!found.length) {
+      alert('存档里未找到对应的出战队伍，请从下方盒子点选。');
+      return;
+    }
+    state.team = found.map((m) => cloneMon(m, m.uid));
+    state.lastSim = null;
+    renderTeamSlots();
+    renderTargetDetail();
+    renderPicker();
+    renderSimResult();
+  }
+
+  function loadDemoBox() {
+    const demoIds = [
+      3, 6, 9, 59, 65, 68, 94, 130, 131, 143, 149,
+      212, 214, 229, 242, 248, 254, 257, 260, 282, 286, 289, 306, 330, 350, 373, 376,
+      392, 395, 398, 405, 407, 445, 448, 461, 462, 464, 466, 467, 468, 473, 475,
+      530, 534, 553, 555, 571, 609, 612, 625, 635, 637,
+      150, 250, 382, 383, 384, 483, 48701, 64602,
+    ];
+    const demoSave = {
+      v: 2,
+      trainer: { name: '示例盒子' },
+      team: ['demo_248', 'demo_625', 'demo_464', 'demo_212', 'demo_286', 'demo_64602'],
+      elite: { 150: { t: 1 }, 250: { t: 1 }, 145: { t: 1 } },
+      eliteLeague: { kanto: { t: 1 } },
+      mons: demoIds.map((id, i) => ({
+        uid: `demo_${id}`,
+        id,
+        level: 100,
+        shiny: i % 5 === 0,
+        rank: 2 + (i % 4),
+        taste: i % 2 === 0 ? { h: 'spd', up: { atk: 20, spa: 20 }, sw: {}, n: 20 } : null,
+      })),
+    };
+    applyImportedSave(JSON.stringify(demoSave), { isDemo: true, skipPersist: true });
+  }
+
+  /* ---------------- 单槽详细编辑弹窗 ---------------- */
+
+  let editBanSet = new Set();
+
+  function openEditModal(slotIdx, target = 'sim') {
+    const arr = target === 'custom-ug'
+      ? state.customUgTeam
+      : target === 'custom-candy'
+        ? state.customCandyTeam
+        : target === 'custom-tower'
+          ? state.customTowerTeam
+          : state.team;
+    const m = arr[slotIdx];
+    if (!m) return;
+    state.editSlotIdx = slotIdx;
+    state.editTarget = target;
+    const d = DEX[m.id];
+    editBanSet = new Set(m.ban || []);
+
+    $('#edit-title').textContent = `调整参数 · ${d.name}`;
+    const taste = m.taste || null;
+    const tasteUpEntries = taste?.up ? Object.entries(taste.up).sort((a, b) => b[1] - a[1]) : [];
+    const up1Stat = tasteUpEntries[0]?.[0] || '';
+    const up1Val = tasteUpEntries[0]?.[1] || 0;
+    const up2Stat = tasteUpEntries[1]?.[0] || '';
+    const up2Val = tasteUpEntries[1]?.[1] || 0;
+    const hateStat = taste?.h || '';
+
+    const statOpts = (selected, emptyLabel) => [
+      `<option value="">${emptyLabel}</option>`,
+      ...DATA.tastes.order.map((s) => `<option value="${s}" ${s === selected ? 'selected' : ''}>${STAT_LABELS[s]}</option>`),
+    ].join('');
+
+    const learnMoves = d.learnAll.filter(([lv]) => lv <= m.level);
+
+    $('#edit-body').innerHTML = `
+      <div class="edit-grid">
+        <label class="field">
+          <span>等级（1～100）</span>
+          <input type="number" id="ed-level" min="1" max="100" value="${m.level}" />
+        </label>
+        <label class="field">
+          <span>突破阶数 Rank（0～${C.RANK_MAX}）</span>
+          <select id="ed-rank">
+            ${Array.from({ length: C.RANK_MAX + 1 }, (_, r) => `<option value="${r}" ${r === engine.rankOf(m) ? 'selected' : ''}>R${r}（全属性 ×${(C.RANK_STAT ** r).toFixed(2)}）</option>`).join('')}
+          </select>
+        </label>
+        <label class="chk" style="grid-column:1/-1;">
+          <input type="checkbox" id="ed-shiny" ${m.shiny ? 'checked' : ''} />
+          <span>闪光宝可梦（全属性 +10%，普通模式不涨气场 Aura）</span>
+        </label>
+      </div>
+
+      <div class="divider"></div>
+      <div class="section-label">味道 / 性格加成（讨厌属性 -20%，最多提升 2 项至满级 25 = +20%）</div>
+      <div class="edit-grid">
+        <label class="field">
+          <span>讨厌属性（-20%）</span>
+          <select id="ed-hate">${statOpts(hateStat, '无味（全属性 ×1）')}</select>
+        </label>
+        <div></div>
+        <label class="field">
+          <span>主提升属性</span>
+          <select id="ed-up1-stat">${statOpts(up1Stat, '不提升')}</select>
+        </label>
+        <label class="field">
+          <span>主提升级数（0～25）</span>
+          <input type="number" id="ed-up1-val" min="0" max="25" step="1" value="${Math.round(up1Val)}" />
+        </label>
+        <label class="field">
+          <span>副提升属性</span>
+          <select id="ed-up2-stat">${statOpts(up2Stat, '不提升')}</select>
+        </label>
+        <label class="field">
+          <span>副提升级数（0～25）</span>
+          <input type="number" id="ed-up2-val" min="0" max="25" step="1" value="${Math.round(up2Val)}" />
+        </label>
+      </div>
+
+      <div class="divider"></div>
+      <div class="section-label">禁用技能（点击切换禁用，与游戏内 ban 招式机制一致）</div>
+      <div class="move-ban-list" id="ed-ban-list">
+        ${learnMoves.map(([lv, key]) => {
+          const mv = MOVES[key];
+          const pw = engine.movePower(key);
+          const banned = editBanSet.has(key);
+          return `<span class="move-ban-chip ${banned ? 'banned' : ''}" data-mv="${key}">Lv.${lv} ${esc(mv?.name || key)} (${pw > 0 ? '威' + Math.round(pw) : '变化'})</span>`;
+        }).join('')}
+      </div>
+    `;
+
+    $('#ed-ban-list').querySelectorAll('.move-ban-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const k = chip.dataset.mv;
+        if (editBanSet.has(k)) { editBanSet.delete(k); chip.classList.remove('banned'); }
+        else { editBanSet.add(k); chip.classList.add('banned'); }
+      });
+    });
+
+    $('#edit-modal').hidden = false;
+  }
+
+  function closeEditModal() { $('#edit-modal').hidden = true; state.editSlotIdx = -1; }
+
+  function saveEditModal() {
+    const arr = state.editTarget === 'custom-ug'
+      ? state.customUgTeam
+      : state.editTarget === 'custom-candy'
+        ? state.customCandyTeam
+        : state.editTarget === 'custom-tower'
+          ? state.customTowerTeam
+          : state.team;
+    const m = arr[state.editSlotIdx];
+    if (!m) return;
+    m.level = Math.max(1, Math.min(100, Math.round(Number($('#ed-level').value) || 100)));
+    m.rank = Number($('#ed-rank').value) || 0;
+    m.shiny = $('#ed-shiny').checked;
+
+    const hate = $('#ed-hate').value;
+    if (!hate) {
+      m.taste = null;
+    } else {
+      const up = {};
+      const u1s = $('#ed-up1-stat').value;
+      const u1v = Math.max(0, Math.min(25, Number($('#ed-up1-val').value) || 0));
+      const u2s = $('#ed-up2-stat').value;
+      const u2v = Math.max(0, Math.min(25, Number($('#ed-up2-val').value) || 0));
+      if (u1s && u1s !== hate && u1v > 0) up[u1s] = u1v;
+      if (u2s && u2s !== hate && u2s !== u1s && u2v > 0) up[u2s] = u2v;
+      m.taste = { h: hate, up, sw: {}, n: 0 };
+    }
+
+    m.ban = editBanSet.size ? [...editBanSet] : null;
+    const wasTarget = state.editTarget;
+    closeEditModal();
+    if (wasTarget === 'custom-ug' || wasTarget === 'custom-candy' || wasTarget === 'custom-tower') {
+      state.lastCustomResult = null;
+      renderCustomSlots();
+      renderCustomResult();
+    } else {
+      state.lastSim = null;
+      renderTeamSlots();
+      renderTargetDetail();
+      renderSimResult();
+    }
+  }
+
+  function renderGemFilterSelects() {
+    // 统计每种传说宝石对应的精英神兽（严格主属性）+ 精英联盟数量；若勾选「仅未领奖励」则只计还有未领宝石的目标
+    const hasRealSave = !!(state.save?.raw?.dex || state.save?.raw?.adv);
+    const buildOpts = (onlyUnclaimed, onlyUnlocked) => {
+      const counts = {};
+      const filterUncl = onlyUnclaimed && hasRealSave;
+      const filterUnl = onlyUnlocked && hasRealSave;
+      for (const b of DATA.bosses) {
+        const gt = engine.bossEliteGemType(b);
+        if (!gt) continue;
+        if (filterUnl && !engine.isBossEliteUnlocked(b, state.save)) continue;
+        if (filterUncl && !engine.bossUnclaimedGemTiers(b, state.save, true).length) continue;
+        counts[gt] = (counts[gt] || 0) + 1;
+      }
+      for (const lg of LEAGUES) {
+        if (filterUnl && !engine.isLeagueEliteUnlocked(lg, state.save)) continue;
+        if (filterUncl && !engine.leagueUnclaimedGemTiers(lg, state.save).length) continue;
+        for (const gt of engine.leagueEliteGemTypes(lg)) {
+          counts[gt] = (counts[gt] || 0) + 1;
+        }
+      }
+      const suffix = filterUncl ? '个可领' : '个目标';
+      return [
+        `<option value="all">💎 全部传说宝石（${filterUncl ? '仅还有奖励' : '不限属性'}）</option>`,
+        ...Object.values(TYPES)
+          .filter((t) => counts[t.key] > 0)
+          .map((t) => `<option value="${t.key}">💎 ${esc(t.name)}传说宝石（${counts[t.key]} ${suffix}）</option>`),
+      ].join('');
+    };
+    if ($('#target-gem-filter')) {
+      $('#target-gem-filter').innerHTML = buildOpts(state.targetOnlyUnclaimed, state.targetOnlyUnlocked);
+      if (![...$('#target-gem-filter').options].some((o) => o.value === state.targetGemFilter)) state.targetGemFilter = 'all';
+      $('#target-gem-filter').value = state.targetGemFilter;
+    }
+    if ($('#scan-gem-filter')) {
+      $('#scan-gem-filter').innerHTML = buildOpts(state.scanOnlyUnclaimed, state.scanOnlyUnlocked);
+      if (![...$('#scan-gem-filter').options].some((o) => o.value === state.scanGemFilter)) state.scanGemFilter = 'all';
+      $('#scan-gem-filter').value = state.scanGemFilter;
+    }
+  }
+
+  /* ---------------- 事件绑定 & 初始化 ---------------- */
+
+  function init() {
+    $('#meta-line').textContent = `游戏构建 ${DATA.meta.build} (v0.6.0) · ${DATA.bosses.length} 神兽/超级首领 + ${LEAGUES.length} 精英联盟 · 1:1 离线引擎`;
+
+    // 顶部导航
+    $('#main-nav').querySelectorAll('.nav-tab').forEach((btn) => {
+      btn.addEventListener('click', () => switchView(btn.dataset.view));
+    });
+
+    // 全局异色图鉴加成策略（v0.6.0 地区异色图鉴 +0%~+20%）
+    $('#global-shiny-mode')?.addEventListener('change', (e) => {
+      state.shinyMode = e.target.value;
+      engine.setShinyDexOverride(state.shinyMode);
+      state.lastSim = null;
+      state.lastAuto = null;
+      invalidateScoreCache();
+      renderTeamSlots();
+      renderTargetDetail();
+      renderPicker();
+      renderSimResult();
+      renderAutoResults();
+    });
+
+    // 全局等级策略（解决转生重置为 Lv.5 导致结果失真）
+    $('#global-lv-mode').addEventListener('change', (e) => {
+      state.lvMode = e.target.value;
+      // 同步刷新当前测试阵容中来自盒子的精灵等级
+      if (state.box.length) {
+        const effMap = new Map(effectiveBox().map((m) => [m.uid, m]));
+        state.team = state.team.map((m) => {
+          const updated = effMap.get(m.uid);
+          return updated ? { ...m, level: updated.level, _origLevel: updated._origLevel } : m;
+        });
+      }
+      state.lastSim = null;
+      state.lastAuto = null;
+      invalidateScoreCache();
+      renderTeamSlots();
+      renderTargetDetail();
+      renderPicker();
+      renderSimResult();
+      renderAutoResults();
+    });
+
+    // 目标类型筛选（全部 / 神兽 / 精英联盟）
+    $('#target-kind-tabs').querySelectorAll('.kind-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.targetKindFilter = btn.dataset.kind;
+        $('#target-kind-tabs').querySelectorAll('.kind-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        renderTargetList();
+      });
+    });
+
+    renderRegionTabs();
+    renderGemFilterSelects();
+    renderWeatherSelect();
+    renderTargetList();
+    syncTargetDefaults();
+    renderSimResult();
+    renderAutoResults();
+
+    $('#boss-search').addEventListener('input', (e) => {
+      state.bossSearch = e.target.value;
+      renderTargetList();
+    });
+    $('#target-gem-filter').addEventListener('change', (e) => {
+      state.targetGemFilter = e.target.value;
+      renderTargetList();
+    });
+    $('#target-only-unlocked').addEventListener('change', (e) => {
+      state.targetOnlyUnlocked = e.target.checked;
+      renderGemFilterSelects();
+      renderTargetList();
+    });
+    $('#target-only-unclaimed')?.addEventListener('change', (e) => {
+      state.targetOnlyUnclaimed = e.target.checked;
+      renderGemFilterSelects();
+      renderTargetList();
+    });
+
+    $('#tier-bar').querySelectorAll('.tier-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.disabled) return;
+        state.eliteTier = Number(btn.dataset.tier);
+        state.lastSim = null;
+        state.lastAuto = null;
+        renderTierBar();
+        renderTargetDetail();
+        renderTeamSlots();
+        invalidateScoreCache();
+        renderPicker();
+        renderSimResult();
+        renderAutoResults();
+      });
+    });
+
+    $('#env-weather').addEventListener('change', (e) => {
+      state.weather = e.target.value;
+      state.lastSim = null;
+      invalidateScoreCache();
+      renderTeamSlots();
+      renderPicker();
+      renderSimResult();
+    });
+
+    $('#env-autoswitch').addEventListener('change', (e) => {
+      state.autoSwitch = e.target.value === '1';
+      state.lastSim = null;
+      renderSimResult();
+    });
+
+    $('#env-night').addEventListener('change', (e) => {
+      state.isNight = e.target.value === '1';
+      state.lastSim = null;
+      invalidateScoreCache();
+      renderTargetDetail();
+      renderTeamSlots();
+      renderPicker();
+      renderSimResult();
+    });
+
+    $('#sim-runs').addEventListener('change', (e) => {
+      state.runs = Number(e.target.value) || 500;
+    });
+
+    $('#btn-clear-team').addEventListener('click', () => {
+      state.team = [];
+      state.lastSim = null;
+      renderTeamSlots();
+      renderTargetDetail();
+      renderPicker();
+      renderSimResult();
+    });
+
+    $('#btn-run-sim').addEventListener('click', runCurrentSim);
+    $('#btn-auto-team').addEventListener('click', runAutoSearch);
+    $('#btn-cancel-auto').addEventListener('click', () => { state.autoCancelled = true; });
+    $('#opt-include-away').addEventListener('change', (e) => {
+      state.includeAway = e.target.checked;
+      renderPicker();
+    });
+    $('#auto-pool-mode').addEventListener('change', (e) => {
+      state.autoPoolMode = e.target.value;
+      syncPoolModeUI();
+    });
+    if ($('#farm-pool-mode')) {
+      $('#farm-pool-mode').addEventListener('change', (e) => {
+        state.autoPoolMode = e.target.value;
+        syncPoolModeUI();
+      });
+    }
+
+    // Scan view events
+    $('#threshold-presets').querySelectorAll('.reg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const val = Number(btn.dataset.th);
+        state.scanThreshold = val;
+        $('#scan-threshold').value = val;
+        $('#threshold-presets').querySelectorAll('.reg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        // 如果已有单阶扫描结果，立刻重判 passed 状态
+        if (state.scanResults.length && state.scanTargetTier !== 'max') {
+          const th = val / 100;
+          for (const item of state.scanResults) {
+            item.passed = item.winRate >= th;
+            item.bestTier = item.passed ? item.testedTier : -1;
+          }
+          renderScanResults();
+        }
+      });
+    });
+
+    $('#scan-threshold').addEventListener('input', (e) => {
+      const val = Math.max(1, Math.min(100, Number(e.target.value) || 80));
+      state.scanThreshold = val;
+      $('#threshold-presets').querySelectorAll('.reg-btn').forEach((b) => b.classList.toggle('active', Number(b.dataset.th) === val));
+    });
+
+    $('#scan-target-tier').addEventListener('change', (e) => { state.scanTargetTier = e.target.value; });
+    $('#scan-scope').addEventListener('change', (e) => { state.scanScope = e.target.value; });
+    $('#scan-region').addEventListener('change', (e) => { state.scanRegion = e.target.value; });
+    $('#scan-gem-filter').addEventListener('change', (e) => { state.scanGemFilter = e.target.value; });
+    $('#scan-only-unlocked').addEventListener('change', (e) => {
+      state.scanOnlyUnlocked = e.target.checked;
+      renderGemFilterSelects();
+    });
+    $('#scan-only-unclaimed')?.addEventListener('change', (e) => {
+      state.scanOnlyUnclaimed = e.target.checked;
+      renderGemFilterSelects();
+    });
+    $('#scan-verify-runs').addEventListener('change', (e) => { state.scanVerifyRuns = Number(e.target.value) || 150; });
+    $('#btn-start-scan').addEventListener('click', startBoxScan);
+    $('#btn-cancel-scan').addEventListener('click', () => { state.scanCancelled = true; });
+
+    $('#scan-filter-tabs').querySelectorAll('.tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        state.scanFilter = tab.dataset.sf;
+        $('#scan-filter-tabs').querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t === tab));
+        renderScanResults();
+      });
+    });
+
+    // View 3: 地下通道 / 糖果工厂 / 方块首领
+    initFarmSelectors();
+    updateCustomPanelMode();
+    $('#farm-mode-tabs').querySelectorAll('.tab').forEach((tab) => {
+      tab.addEventListener('click', () => switchFarmMode(tab.dataset.fm));
+    });
+    $('#custom-ug-theme')?.addEventListener('change', (e) => { state.customUgTheme = e.target.value; });
+    $('#custom-ug-start')?.addEventListener('change', (e) => { state.customUgStart = Number(e.target.value) || 150; });
+    $('#custom-candy-type')?.addEventListener('change', (e) => { state.customCandyType = e.target.value; });
+    $('#custom-tower-week-mode')?.addEventListener('change', (e) => { state.customTowerWeekMode = e.target.value; });
+    $('#custom-runs')?.addEventListener('change', (e) => { state.customRuns = Number(e.target.value) || 200; });
+    $('#custom-picker-src')?.addEventListener('change', (e) => { state.customPickerSrc = e.target.value; renderCustomSuggestions(); });
+    $('#custom-mon-search')?.addEventListener('input', (e) => { state.customSearch = e.target.value; renderCustomSuggestions(); });
+    $('#btn-run-custom-floor')?.addEventListener('click', runCustomFloorSim);
+    $('#btn-cancel-custom')?.addEventListener('click', () => { state.customCancelled = true; });
+    $('#btn-custom-clear')?.addEventListener('click', () => {
+      currentCustomTeam().length = 0;
+      state.lastCustomResult = null;
+      renderCustomSlots();
+      renderCustomResult();
+    });
+    $('#btn-custom-max-taste')?.addEventListener('click', () => {
+      const team = currentCustomTeam();
+      for (const m of team) {
+        const sp = DEX[m.id]?.stats;
+        if (!sp) continue;
+        const main = sp.atk >= sp.spa ? 'atk' : 'spa';
+        const dump = main === 'atk' ? 'spa' : 'atk';
+        m.taste = { h: dump, up: { [main]: 25 }, sw: {}, n: 25 };
+      }
+      state.lastCustomResult = null;
+      renderCustomSlots();
+      renderCustomResult();
+    });
+    $('#btn-custom-max-r5')?.addEventListener('click', () => {
+      const team = currentCustomTeam();
+      for (const m of team) {
+        const d = DEX[m.id];
+        if (!d) continue;
+        m.level = 100;
+        m.rank = C.RANK_MAX;
+        m.shiny = !d.legend;
+      }
+      state.lastCustomResult = null;
+      renderCustomSlots();
+      renderCustomResult();
+    });
+    $('#farm-ug-theme').addEventListener('change', (e) => { state.farmUgTheme = e.target.value; });
+    $('#farm-ug-start').addEventListener('change', (e) => { state.farmUgStart = e.target.value; });
+    $('#farm-ug-max-start').addEventListener('change', (e) => { state.farmUgMaxStart = Number(e.target.value) || 150; });
+    $('#farm-ug-teams').addEventListener('change', (e) => {
+      state.farmUgTeams = e.target.value === 'remain' ? 'remain' : (Number(e.target.value) || 12);
+      renderUndergroundStatusBar();
+    });
+    $('#farm-ug-exclude-used')?.addEventListener('change', (e) => {
+      state.farmUgExcludeUsed = e.target.checked;
+      renderUndergroundStatusBar();
+      renderCustomSuggestions();
+    });
+    $('#btn-ug-use-remain')?.addEventListener('click', () => {
+      state.farmUgTeams = 'remain';
+      if ($('#farm-ug-teams')) $('#farm-ug-teams').value = 'remain';
+      renderUndergroundStatusBar();
+      runFarmRecommend();
+    });
+    renderUndergroundStatusBar();
+    $('#btn-cancel-farm').addEventListener('click', () => { state.farmCancelled = true; });
+    $('#farm-candy-type').addEventListener('change', (e) => { state.farmCandyType = e.target.value; });
+    $('#farm-bloc-boss').addEventListener('change', (e) => { state.farmBlocBoss = e.target.value; updateBlocMovesHint(); });
+    $('#farm-bloc-taste').addEventListener('change', (e) => { state.farmBlocTaste = e.target.value; });
+    $('#farm-tower-week-mode')?.addEventListener('change', (e) => { state.farmTowerWeekMode = e.target.value; });
+    $('#farm-tower-runs')?.addEventListener('change', (e) => { state.farmTowerRuns = Number(e.target.value) || 30; });
+    $('#btn-run-farm').addEventListener('click', runFarmRecommend);
+    $('#btn-farm-to-advise').addEventListener('click', () => {
+      state.adviseGoal = state.farmMode;
+      state.adviseUgTheme = state.farmUgTheme;
+      state.adviseUgStart = Number(state.farmUgStart) || state.farmUgMaxStart || 100;
+      state.adviseCandyType = state.farmCandyType;
+      state.adviseBlocBoss = state.farmBlocBoss;
+      state.adviseBlocTaste = state.farmBlocTaste;
+      state.adviseTowerWeekMode = state.farmTowerWeekMode;
+      $('#advise-goal-tabs').querySelectorAll('.kind-btn').forEach((b) => b.classList.toggle('active', b.dataset.goal === state.adviseGoal));
+      renderAdviseSubControls();
+      switchView('advise');
+    });
+
+    // View 4: 推荐养成
+    renderAdviseSubControls();
+    $('#advise-goal-tabs').querySelectorAll('.kind-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.adviseGoal = btn.dataset.goal;
+        $('#advise-goal-tabs').querySelectorAll('.kind-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        renderAdviseSubControls();
+      });
+    });
+    $('#btn-run-advise').addEventListener('click', runAdviseAnalysis);
+    $('#btn-cancel-advise').addEventListener('click', () => { state.adviseCancelled = true; });
+
+    // Picker tabs & filters
+    $('#picker-tabs').querySelectorAll('.tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        state.pickerTab = tab.dataset.tab;
+        $('#picker-tabs').querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t === tab));
+        renderPicker();
+      });
+    });
+    $('#picker-search').addEventListener('input', (e) => { state.pickerSearch = e.target.value; renderPicker(); });
+    $('#picker-sort').addEventListener('change', (e) => { state.pickerSort = e.target.value; renderPicker(); });
+    $('#picker-shiny-only').addEventListener('change', (e) => { state.shinyOnly = e.target.checked; renderPicker(); });
+    $('#picker-nolegend').addEventListener('change', (e) => { state.noLegend = e.target.checked; renderPicker(); });
+
+    // Import modal & one-click clipboard / global Ctrl+V import
+    $('#btn-open-import').addEventListener('click', openImportModal);
+    $('#btn-close-import').addEventListener('click', closeImportModal);
+    $('#btn-cancel-import').addEventListener('click', closeImportModal);
+    $('#btn-confirm-import').addEventListener('click', () => applyImportedSave($('#save-textarea').value));
+    $('#btn-load-demo').addEventListener('click', loadDemoBox);
+    $('#btn-load-active-team').addEventListener('click', loadActiveTeamFromSave);
+
+    $('#btn-paste-import')?.addEventListener('click', async () => {
+      try {
+        if (!navigator.clipboard?.readText) throw new Error('no-clipboard-api');
+        const txt = (await navigator.clipboard.readText() || '').trim();
+        if (txt && txt.startsWith('{') && (txt.includes('"mons"') || txt.includes('"mz"'))) {
+          applyImportedSave(txt);
+          return;
+        }
+        throw new Error('not-save');
+      } catch (_) {
+        openImportModal();
+        const ta = $('#save-textarea');
+        if (ta) { ta.value = ''; ta.focus(); }
+      }
+    });
+
+    $('#save-textarea')?.addEventListener('paste', () => {
+      setTimeout(() => {
+        const val = ($('#save-textarea').value || '').trim();
+        if (val.startsWith('{') && (val.includes('"mons"') || val.includes('"mz"'))) {
+          applyImportedSave(val);
+        }
+      }, 20);
+    });
+
+    // 全局 Ctrl+V 快捷导入（焦点不在输入框时直接粘贴存档 JSON 自动解析）
+    document.addEventListener('paste', (e) => {
+      const tag = (document.activeElement?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      const txt = (e.clipboardData?.getData('text') || '').trim();
+      if (txt.startsWith('{') && (txt.includes('"mons"') || txt.includes('"mz"'))) {
+        e.preventDefault();
+        applyImportedSave(txt);
+      }
+    });
+
+    $('#btn-copy-bookmarklet')?.addEventListener('click', () => {
+      const href = $('#bookmarklet-link')?.getAttribute('href') || '';
+      if (!href) return;
+      navigator.clipboard?.writeText(href)
+        .then(() => { $('#btn-copy-bookmarklet').textContent = '✅ 已复制！去书签栏新建粘贴为网址'; })
+        .catch(() => prompt('复制下面代码作为浏览器书签网址：', href));
+    });
+
+    // 自动恢复上次记忆的存档（刷新页面不再丢失）
+    const cachedSave = loadCachedSave();
+    if (cachedSave?.raw) {
+      applyImportedSave(cachedSave.raw, { skipPersist: true, savedAt: cachedSave.savedAt });
+    }
+
+    const fileInput = $('#save-file-input');
+    fileInput.addEventListener('change', (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        $('#save-textarea').value = String(reader.result || '');
+        applyImportedSave($('#save-textarea').value);
+      };
+      reader.readAsText(f);
+      fileInput.value = '';
+    });
+
+    const drop = $('#file-drop');
+    drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.style.borderColor = 'var(--ok)'; });
+    drop.addEventListener('dragleave', () => { drop.style.borderColor = ''; });
+    drop.addEventListener('drop', (e) => {
+      e.preventDefault();
+      drop.style.borderColor = '';
+      const f = e.dataTransfer?.files?.[0];
+      if (!f) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        $('#save-textarea').value = String(reader.result || '');
+        applyImportedSave($('#save-textarea').value);
+      };
+      reader.readAsText(f);
+    });
+
+    // Edit modal
+    $('#btn-close-edit').addEventListener('click', closeEditModal);
+    $('#btn-cancel-edit').addEventListener('click', closeEditModal);
+    $('#btn-save-edit').addEventListener('click', saveEditModal);
+    $('#btn-edit-remove').addEventListener('click', () => {
+      if (state.editSlotIdx >= 0) {
+        const wasTarget = state.editTarget;
+        const arr = wasTarget === 'custom-ug'
+          ? state.customUgTeam
+          : wasTarget === 'custom-candy'
+            ? state.customCandyTeam
+            : wasTarget === 'custom-tower'
+              ? state.customTowerTeam
+              : state.team;
+        arr.splice(state.editSlotIdx, 1);
+        closeEditModal();
+        if (wasTarget === 'custom-ug' || wasTarget === 'custom-candy' || wasTarget === 'custom-tower') {
+          state.lastCustomResult = null;
+          renderCustomSlots();
+          renderCustomResult();
+        } else {
+          state.lastSim = null;
+          renderTeamSlots();
+          renderTargetDetail();
+          renderPicker();
+          renderSimResult();
+        }
+      }
+    });
+  }
+
+  init();
+})();
