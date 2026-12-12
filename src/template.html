@@ -64,14 +64,14 @@
 
       <div class="search-row">
         <input type="search" id="boss-search" placeholder="搜索神兽 / 精英联盟 / 天王名…" />
-        <select id="target-gem-filter" title="按精英通关掉落/可选的传说宝石属性筛选"></select>
+        <select id="target-gem-filter" title="按精英通关掉落/可选的宝石属性筛选（含第一与第二属性传说宝石、周二至尊宝石）"></select>
         <label class="chk" style="font-size:11.5px;margin-top:2px;" title="导入真实存档后，隐藏尚未捕获/未通关地区的未解锁精英目标">
           <input type="checkbox" id="target-only-unlocked" />
           <span>仅显示存档已解锁的精英目标</span>
         </label>
-        <label class="chk" style="font-size:11.5px;margin-top:2px;" title="导入真实存档后，自动隐藏主属性传说宝石已全部领完的目标（同时过滤不掉传说宝石的周二蛋白石团战）">
+        <label class="chk" style="font-size:11.5px;margin-top:2px;" title="导入真实存档后，保留还有任意未领奖励的目标：含主/副属性传说宝石、周二至尊宝石、专属道具、头像框以及尚未捕获的 ✦ 异色神兽">
           <input type="checkbox" id="target-only-unclaimed" checked />
-          <span>💎 仅显示还有未领传说宝石奖励的目标</span>
+          <span>💎✦ 仅显示有未领奖励或未抓闪的目标</span>
         </label>
       </div>
 
@@ -167,7 +167,7 @@
                 <option value="dex-r0">全图鉴模板（Lv100 R0）</option>
                 <option value="dex-r3">全图鉴模板（Lv100 R3）</option>
                 <option value="dex-r5">全图鉴模板（Lv100 R5）</option>
-                <option value="dex-max">全图鉴满配（Lv100 R5+满口味+非神兽闪）</option>
+                <option value="dex-max">全图鉴满配（Lv100 R5+满口味+全员闪光含神兽）</option>
               </select>
             </div>
           </div>
@@ -180,7 +180,7 @@
           </div>
           <div id="auto-results-body">
             <div class="empty-hint">
-              点击「⚡ 自动搜索高胜率阵容」，算法将自动遵守对应规则（精英神兽限 1 神兽；精英联盟无神兽数量限制，禁止重复物种），通过启发式初筛 + 局部换人优化 + 蒙特卡洛复验找出最高胜率组合。
+              点击「⚡ 自动搜索高胜率阵容」，算法将自动遵守对应规则（精英神兽与精英联盟均限 1 神兽 + 1 Mega、禁止重复物种），通过启发式初筛 + 局部换人优化 + 蒙特卡洛复验找出最高胜率组合，并自动检测可禁用的干扰变化技。
             </div>
           </div>
         </div>
@@ -291,16 +291,16 @@
 
       <div class="scan-controls-sub">
         <label class="field" style="flex:0 0 240px;">
-          <span>按需要的传说宝石筛选</span>
+          <span>按需要的宝石属性筛选</span>
           <select id="scan-gem-filter"></select>
         </label>
         <label class="chk" style="margin-top:16px;" title="按游戏 LegendZones.eliteShown / leagueOpen 规则，自动跳过未捕获神兽与未通关地区的精英联盟">
           <input type="checkbox" id="scan-only-unlocked" checked />
           <span>仅扫描存档已解锁的精英神兽 / 联盟（推荐）</span>
         </label>
-        <label class="chk" style="margin-top:16px;" title="按存档 got 记录自动跳过主属性传说宝石已领完的目标，只扫还能拿新宝石的目标">
+        <label class="chk" style="margin-top:16px;" title="按存档记录自动跳过已领完全部宝石/框且已捕获 ✦ 异色神兽的目标；若选了具体宝石属性则只扫该属性宝石未领完的目标">
           <input type="checkbox" id="scan-only-unclaimed" checked />
-          <span>💎 仅扫描还有未领宝石奖励的目标</span>
+          <span>💎✦ 仅扫描有未领奖励或未抓闪的目标</span>
         </label>
       </div>
 
@@ -349,7 +349,7 @@
           <select id="farm-pool-mode" title="切换推荐使用的精灵池">
             <option value="box">使用：我的存档盒子</option>
             <option value="dex-r5">使用：全图鉴 R5</option>
-            <option value="dex-max">使用：全图鉴满配（R5+满味+非神兽闪）</option>
+            <option value="dex-max">使用：全图鉴满配（R5+满味+全员闪光含神兽）</option>
           </select>
           <button class="btn ghost small" id="btn-farm-to-advise">🌱 去「推荐养成」分析此模式 →</button>
           <button class="btn accent" id="btn-run-farm">⚡ 生成推荐阵容</button>
@@ -537,7 +537,7 @@
 
       <div class="custom-picker-bar">
         <select id="custom-picker-src">
-          <option value="dex-max">添加来源：全图鉴满配（R5+满味+非神兽闪）</option>
+          <option value="dex-max">添加来源：全图鉴满配（R5+满味+全员闪光含神兽）</option>
           <option value="box">添加来源：我的存档盒子</option>
           <option value="dex-r5">添加来源：全图鉴（Lv100 R5）</option>
           <option value="dex-r0">添加来源：全图鉴（Lv100 R0）</option>
@@ -569,8 +569,8 @@
     <div class="panel">
       <div class="panel-hd">
         <div>
-          <h2>🌱 推荐养成（闪光 / Rank 进阶 / 喂口味 ROI 评估）</h2>
-          <div class="muted small" style="margin-top:2px;">采用同随机种子对照模拟，逐一量化「补闪光 (+10%) / 升下一阶 Rank (×1.15) / 喂满最优口味」对指定目标的真实增量。</div>
+          <h2>🌱 推荐养成（闪光/新育异色 · Rank 进阶 · 喂口味 ROI 评估）</h2>
+          <div class="muted small" style="margin-top:2px;">采用同随机种子对照模拟，逐一量化「主力/替补补闪及新异色培养（含神兽/Mega · 地区闪图鉴 0~+20%）/ 升下一阶 Rank (×1.15) / 喂满最优口味」对指定目标的真实增量。</div>
         </div>
         <div class="hd-btns">
           <button class="btn ghost" id="btn-cancel-advise" hidden>取消</button>

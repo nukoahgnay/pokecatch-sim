@@ -112,6 +112,28 @@
       };
     }
 
+    function shinyObtainInfo(spec) {
+      if (!spec) return { label: '不可刷闪', tagClass: '' };
+      if (spec.mega && spec.legend) return { label: '周二超级✦捕捉', tagClass: 'legend' };
+      if (spec.mega) return { label: '异色超级石进化', tagClass: 'rank' };
+      if (spec.legend) return { label: '精英✦捕捉', tagClass: 'legend' };
+      if (!spec.noEgg) return { label: '可培育屋孵蛋', tagClass: 'new-clear' };
+      return { label: '野外/活动刷闪', tagClass: '' };
+    }
+
+    function medianRankOf(team, predicate) {
+      const ranks = team.filter(predicate).map((m) => engine.rankOf(m)).sort((a, b) => a - b);
+      if (!ranks.length) {
+        const all = team.map((m) => engine.rankOf(m)).sort((a, b) => a - b);
+        return all.length ? all[Math.floor(all.length / 2)] : 0;
+      }
+      return ranks[Math.floor(ranks.length / 2)];
+    }
+
+    const FINAL_DEX_SPECIES = Object.values(DEX).filter((d) =>
+      d.id < 90000 && !d.noShiny && (!DATA.evolutions?.[d.id]?.length || d.id === 132 || d.id === 113)
+    );
+
     // 针对单个目标（精英神兽/精英联盟/地下通道/糖果工厂/方块首领）做统一基准与对照评估
     async function analyzeUpgradesAsync(poolMons, options = {}) {
       const yieldTick = () => new Promise((r) => setTimeout(r, 0));
@@ -129,6 +151,7 @@
 
       let baseTeam = [];
       let benchCandidates = [];
+      let extraShinyTargets = [];
       let customTargets = null;
       let displayBaseTeam = null;
       let evalTeam;
@@ -137,6 +160,7 @@
       let formatBase;
       let formatDelta;
       let isEliteBoss = false;
+      let targetMeta = null;
 
       if (goal === 'elite-boss') {
         isEliteBoss = true;
@@ -145,8 +169,9 @@
         const isNight = options.isNight ?? (boss.when === 'night' || !!boss.moon);
         const weather = options.weather !== undefined ? options.weather : boss.weather;
         const runs = options.runs || 240;
-        goalTitle = `${boss.name} · ${eliteTier ? '精英 ' + ['', 'I', 'II', 'III', 'IV', 'V'][eliteTier] : '普通'}`;
+        goalTitle = `${boss.name} · ${eliteTier === 6 ? '精英 ✦（异色）' : (eliteTier ? '精英 ' + ['', 'I', 'II', 'III', 'IV', 'V'][eliteTier] : '普通')}`;
         unitLabel = '胜率提升';
+        targetMeta = { kind: 'boss', key: boss.key, eliteTier, isNight, weather };
 
         if (options.customTeam?.length) {
           baseTeam = options.customTeam.map(cloneMon);
@@ -157,11 +182,50 @@
           baseTeam = recs[0]?.mons?.map(cloneMon) || [];
         }
         const inBase = new Set(baseTeam.map((m) => m.uid));
+        const inBaseShinySpecies = new Set(baseTeam.filter((m) => m.shiny).map((m) => m.id));
         const scoredPool = validPool
           .filter((m) => !inBase.has(m.uid))
           .map((m) => ({ m, s: engine.scoreMonAgainstBoss({ ...m, rank: Math.min(5, engine.rankOf(m) + 1) }, boss, { eliteTier, isNight, weather }).totalScore }))
           .sort((a, b) => b.s - a.s);
         benchCandidates = scoredPool.slice(0, 5).map((x) => cloneMon(x.m));
+
+        // 额外筛选：盒子内未闪潜力替补（按闪光后评分）+ 全图鉴全新异色培养候选（按当前主力同阶练度）
+        const refNonLegRank = medianRankOf(baseTeam, (m) => !DEX[m.id]?.legend && !DEX[m.id]?.mega);
+        const refLegRank = medianRankOf(baseTeam, (m) => !!DEX[m.id]?.legend);
+        const refMegaRank = medianRankOf(baseTeam, (m) => !!DEX[m.id]?.mega);
+        const benchShiny = validPool
+          .filter((m) => !inBase.has(m.uid) && !m.shiny && !DEX[m.id]?.noShiny)
+          .map((m) => ({ m, s: engine.scoreMonAgainstBoss({ ...m, shiny: true }, boss, { eliteTier, isNight, weather }).totalScore }))
+          .sort((a, b) => b.s - a.s);
+        const seenExtraIds = new Set([...baseTeam.map((m) => m.id), ...benchCandidates.map((m) => m.id)]);
+        for (const x of benchShiny) {
+          if (extraShinyTargets.length >= 4) break;
+          if (seenExtraIds.has(x.m.id)) continue;
+          seenExtraIds.add(x.m.id);
+          extraShinyTargets.push({ mon: cloneMon(x.m), inTeamIdx: -1, sourceKind: 'bench' });
+        }
+        const newDexScored = FINAL_DEX_SPECIES
+          .filter((d) => !inBaseShinySpecies.has(d.id))
+          .map((d) => {
+            const rk = d.mega ? refMegaRank : (d.legend ? refLegRank : refNonLegRank);
+            const mock = { uid: `new_shiny_${d.id}`, id: d.id, level: 100, shiny: true, rank: rk, taste: null, _source: 'tpl' };
+            return { d, mock, s: engine.scoreMonAgainstBoss(mock, boss, { eliteTier, isNight, weather }).totalScore };
+          })
+          .sort((a, b) => b.s - a.s);
+        const pickedNewIds = new Set(baseTeam.map((m) => m.id));
+        const addNewBucket = (arr, limit) => {
+          let cnt = 0;
+          for (const x of arr) {
+            if (cnt >= limit) break;
+            if (pickedNewIds.has(x.d.id)) continue;
+            pickedNewIds.add(x.d.id);
+            extraShinyTargets.push({ mon: { ...x.mock, shiny: false }, presetUpgraded: x.mock, inTeamIdx: -1, sourceKind: 'new', refRank: x.mock.rank });
+            cnt++;
+          }
+        };
+        addNewBucket(newDexScored.filter((x) => !x.d.legend && !x.d.mega), 4);
+        addNewBucket(newDexScored.filter((x) => x.d.legend && !x.d.mega), 2);
+        addNewBucket(newDexScored.filter((x) => x.d.mega), 2);
 
         evalTeam = (team) => {
           const res = engine.simulateTeam(team, boss, { eliteTier, isNight, weather, runs, seed: 314159, meter: false });
@@ -189,6 +253,7 @@
         const runs = options.runs || 140;
         goalTitle = `${league.name} · 精英 ${['', 'I', 'II', 'III', 'IV', 'V'][eliteTier]}`;
         unitLabel = '通关率提升';
+        targetMeta = { kind: 'league', key: league.key, eliteTier, isNight };
 
         if (options.customTeam?.length) {
           baseTeam = options.customTeam.map(cloneMon);
@@ -199,12 +264,50 @@
           baseTeam = recs[0]?.mons?.map(cloneMon) || [];
         }
         const inBase = new Set(baseTeam.map((m) => m.uid));
+        const inBaseShinySpecies = new Set(baseTeam.filter((m) => m.shiny).map((m) => m.id));
         benchCandidates = validPool
           .filter((m) => !inBase.has(m.uid))
           .map((m) => ({ m, s: engine.scoreMonAgainstLeague({ ...m, rank: Math.min(5, engine.rankOf(m) + 1) }, league, { eliteTier, isNight }).totalScore }))
           .sort((a, b) => b.s - a.s)
           .slice(0, 5)
           .map((x) => cloneMon(x.m));
+
+        const refNonLegRank = medianRankOf(baseTeam, (m) => !DEX[m.id]?.legend && !DEX[m.id]?.mega);
+        const refLegRank = medianRankOf(baseTeam, (m) => !!DEX[m.id]?.legend);
+        const refMegaRank = medianRankOf(baseTeam, (m) => !!DEX[m.id]?.mega);
+        const seenExtraIds = new Set([...baseTeam.map((m) => m.id), ...benchCandidates.map((m) => m.id)]);
+        const benchShiny = validPool
+          .filter((m) => !inBase.has(m.uid) && !m.shiny && !DEX[m.id]?.noShiny)
+          .map((m) => ({ m, s: engine.scoreMonAgainstLeague({ ...m, shiny: true }, league, { eliteTier, isNight }).totalScore }))
+          .sort((a, b) => b.s - a.s);
+        for (const x of benchShiny) {
+          if (extraShinyTargets.length >= 4) break;
+          if (seenExtraIds.has(x.m.id)) continue;
+          seenExtraIds.add(x.m.id);
+          extraShinyTargets.push({ mon: cloneMon(x.m), inTeamIdx: -1, sourceKind: 'bench' });
+        }
+        const newDexScored = FINAL_DEX_SPECIES
+          .filter((d) => !inBaseShinySpecies.has(d.id))
+          .map((d) => {
+            const rk = d.mega ? refMegaRank : (d.legend ? refLegRank : refNonLegRank);
+            const mock = { uid: `new_shiny_${d.id}`, id: d.id, level: 100, shiny: true, rank: rk, taste: null, _source: 'tpl' };
+            return { d, mock, s: engine.scoreMonAgainstLeague(mock, league, { eliteTier, isNight }).totalScore };
+          })
+          .sort((a, b) => b.s - a.s);
+        const pickedNewIds = new Set(baseTeam.map((m) => m.id));
+        const addNewBucket = (arr, limit) => {
+          let cnt = 0;
+          for (const x of arr) {
+            if (cnt >= limit) break;
+            if (pickedNewIds.has(x.d.id)) continue;
+            pickedNewIds.add(x.d.id);
+            extraShinyTargets.push({ mon: { ...x.mock, shiny: false }, presetUpgraded: x.mock, inTeamIdx: -1, sourceKind: 'new', refRank: x.mock.rank });
+            cnt++;
+          }
+        };
+        addNewBucket(newDexScored.filter((x) => !x.d.legend && !x.d.mega), 4);
+        addNewBucket(newDexScored.filter((x) => x.d.legend && !x.d.mega), 2);
+        addNewBucket(newDexScored.filter((x) => x.d.mega), 2);
 
         evalTeam = (team) => {
           const res = engine.simulateLeague(team, league, { eliteTier, isNight, autoSwitch: true, runs, seed: 271828, meter: false });
@@ -232,6 +335,17 @@
         const inBase = new Set(baseTeam.map((m) => m.uid));
         benchCandidates = rec.ranked.filter((x) => !inBase.has(x.mon.uid)).slice(0, 5).map((x) => cloneMon(x.mon));
 
+        // 新异色培养候选（地下通道：同主力中位 Rank 的高种族/克制新物种）
+        const refRankUg = medianRankOf(baseTeam, () => true);
+        const baseIdsUg = new Set(baseTeam.map((m) => m.id));
+        const dexUgPool = FINAL_DEX_SPECIES
+          .filter((d) => !baseIdsUg.has(d.id))
+          .map((d) => ({ uid: `new_shiny_${d.id}`, id: d.id, level: 100, shiny: true, rank: refRankUg, taste: null, _source: 'tpl' }));
+        const dexUgRec = modes.recommendUndergroundTeams(dexUgPool, themeKey, { startFloor, numTeams: 1, runs: 2 });
+        for (const x of (dexUgRec.ranked || []).slice(0, 5)) {
+          extraShinyTargets.push({ mon: { ...x.mon, shiny: false }, presetUpgraded: x.mon, inTeamIdx: -1, sourceKind: 'new', refRank: refRankUg });
+        }
+
         const runs = themeKey === 'all' ? 3 : 10;
         evalTeam = (team) => {
           const res = modes.evaluateUndergroundTeam(team, themeKey, { startFloor, runs, seed: 51515 });
@@ -253,6 +367,16 @@
         baseTeam = rec.mons.map(cloneMon);
         const inBase = new Set(baseTeam.map((m) => m.uid));
         benchCandidates = rec.ranked.filter((x) => !inBase.has(x.mon.uid)).slice(0, 5).map((x) => cloneMon(x.mon));
+
+        const refRankCd = medianRankOf(baseTeam, () => true);
+        const baseIdsCd = new Set(baseTeam.map((m) => m.id));
+        const dexCdPool = FINAL_DEX_SPECIES
+          .filter((d) => !baseIdsCd.has(d.id))
+          .map((d) => ({ uid: `new_shiny_${d.id}`, id: d.id, level: 100, shiny: true, rank: refRankCd, taste: null, _source: 'tpl' }));
+        const dexCdRec = modes.recommendCandyTeam(dexCdPool, typeKey, { runs: 1 });
+        for (const x of (dexCdRec.ranked || []).slice(0, 5)) {
+          extraShinyTargets.push({ mon: { ...x.mon, shiny: false }, presetUpgraded: x.mon, inTeamIdx: -1, sourceKind: 'new', refRank: refRankCd });
+        }
 
         const runs = typeKey === 'all' ? 2 : 8;
         evalTeam = (team) => {
@@ -289,7 +413,7 @@
           const sp = DEX[m.id]?.stats;
           if (!sp) continue;
           const bst = sp.hp + sp.atk + sp.def + sp.spa + sp.spd + sp.spe;
-          if (engine.rankOf(m) < C.RANK_MAX || (!m.shiny && !DEX[m.id].legend)) {
+          if (engine.rankOf(m) < C.RANK_MAX || (!m.shiny && !DEX[m.id]?.noShiny)) {
             extra.push({ mon: m, inTeamIdx: i, bst });
           }
         }
@@ -332,6 +456,16 @@
         const inBase = new Set(baseTeam.map((m) => m.uid));
         benchCandidates = rec.ranked.filter((x) => !inBase.has(x.mon.uid)).slice(0, 6).map((x) => cloneMon(x.mon));
 
+        const refRankBb = medianRankOf(baseTeam, () => true);
+        const baseIdsBb = new Set(baseTeam.map((m) => m.id));
+        const dexBbPool = FINAL_DEX_SPECIES
+          .filter((d) => !baseIdsBb.has(d.id))
+          .map((d) => ({ uid: `new_shiny_${d.id}`, id: d.id, level: 100, shiny: true, rank: refRankBb, taste: null, _source: 'tpl' }));
+        const dexBbRec = modes.recommendBlocBossTeam(dexBbPool, { bossId, taste, runs: 1 });
+        for (const x of (dexBbRec.ranked || []).slice(0, 5)) {
+          extraShinyTargets.push({ mon: { ...x.mon, shiny: false }, presetUpgraded: x.mon, inTeamIdx: -1, sourceKind: 'new', refRank: refRankBb });
+        }
+
         const runs = bossId === 'all' ? 2 : 10;
         evalTeam = (team) => {
           const res = modes.evaluateBlocBossTeam(team, { bossId, taste, runs });
@@ -353,20 +487,30 @@
       if (!baseTeam.length) return null;
       const baseEval = evalTeam(baseTeam);
 
-      // 辅助：将升级后的某只精灵放进队伍（若已在队则原地替换；若在替补则替换队内最合适的位置并验证合法性）
+      // 辅助：将升级后的某只精灵放进队伍（若已在队则原地替换；若在替补/新培养则遍历全部合法槽位找最优替换）
       function evalWithUpgradedMon(upgradedMon, inTeamIdx) {
         if (inTeamIdx >= 0) {
           const next = baseTeam.map((m, idx) => (idx === inTeamIdx ? upgradedMon : m));
           return { evalRes: evalTeam(next), team: next, replaced: null };
         }
-        // 替补宠：尝试替换队内一个合法槽位（优先尝试替换最弱/同定位的最后 3 槽）
         let bestEv = null, bestTeam = null, bestReplaced = null;
-        const startSlot = Math.max(0, baseTeam.length - 3);
-        for (let s = baseTeam.length - 1; s >= startSlot; s--) {
+        const upSpec = DEX[upgradedMon.id];
+        for (let s = baseTeam.length - 1; s >= 0; s--) {
           const candTeam = baseTeam.map((m, idx) => (idx === s ? upgradedMon : m));
           if (goal === 'elite-boss' || goal === 'elite-league') {
             const v = engine.validateTeam(candTeam, options.eliteTier ?? 5, goal === 'elite-league' ? 'league' : 'boss');
             if (!v.ok) continue;
+          } else {
+            // 地下/糖果/方块首领：最多 1 只 Mega，避免同物种重复
+            let megas = 0;
+            const seenSp = new Set();
+            let valid = true;
+            for (const cm of candTeam) {
+              if (DEX[cm.id]?.mega) megas++;
+              if (megas > 1 || seenSp.has(cm.id)) { valid = false; break; }
+              seenSp.add(cm.id);
+            }
+            if (!valid) continue;
           }
           const ev = evalTeam(candTeam);
           if (!bestEv || ev.score > bestEv.score) {
@@ -378,40 +522,57 @@
 
       // 合并待评估列表（主力队全员 + 潜力替补；对战塔为全箱前排主力 + 潜力宠）
       const targets = customTargets || [
-        ...baseTeam.map((m, idx) => ({ mon: m, inTeamIdx: idx })),
-        ...benchCandidates.map((m) => ({ mon: m, inTeamIdx: -1 })),
+        ...baseTeam.map((m, idx) => ({ mon: m, inTeamIdx: idx, sourceKind: 'team' })),
+        ...benchCandidates.map((m) => ({ mon: m, inTeamIdx: -1, sourceKind: 'bench' })),
       ];
 
       const shinyRecs = [];
       const rankRecs = [];
       const tasteRecs = [];
+      const totalSteps = targets.length + extraShinyTargets.length;
+      const seenShinyKey = new Set();
+
+      function pushShinyEval(mon, upMon, inTeamIdx, sourceKind, refRank) {
+        const spec = DEX[mon.id];
+        if (!spec || spec.noShiny) return;
+        const dedupKey = `${sourceKind === 'new' ? 'new' : mon.uid}:${mon.id}`;
+        if (seenShinyKey.has(dedupKey)) return;
+        seenShinyKey.add(dedupKey);
+        const r = evalWithUpgradedMon(upMon, inTeamIdx);
+        if (r && r.evalRes.score > baseEval.score + 1e-6) {
+          const obtain = shinyObtainInfo(spec);
+          shinyRecs.push({
+            mon,
+            upgraded: upMon,
+            inTeam: inTeamIdx >= 0,
+            sourceKind: sourceKind || (inTeamIdx >= 0 ? 'team' : 'bench'),
+            refRank: refRank ?? engine.rankOf(upMon),
+            replaced: r.replaced,
+            breedable: !spec.noEgg && !spec.legend && !spec.mega,
+            shinySource: obtain.label,
+            shinySourceClass: obtain.tagClass,
+            shinyBonusPct: Math.round((engine.shinyBonusOf(upMon) || 0) * 100),
+            deltaScore: r.evalRes.score - baseEval.score,
+            deltaText: formatDelta(r.evalRes, baseEval),
+            afterEval: r.evalRes,
+            team: r.team,
+          });
+        }
+      }
 
       for (let i = 0; i < targets.length; i++) {
         if (isCancelled()) return null;
-        const { mon, inTeamIdx } = targets[i];
+        const { mon, inTeamIdx, sourceKind } = targets[i];
         const spec = DEX[mon.id];
-        const pct = 15 + Math.round(((i + 1) / targets.length) * 80);
-        onProgress(pct, `评估 ${i + 1}/${targets.length}：${spec.name}（闪光 / 进阶 / 口味）…`);
+        const pct = 15 + Math.round(((i + 1) / Math.max(1, totalSteps)) * 80);
+        onProgress(pct, `评估 ${i + 1}/${totalSteps}：${spec.name}（闪光 / 进阶 / 口味）…`);
         await yieldTick();
         if (isCancelled()) return null;
 
-        // 1. ✨ 闪光评估（传说/幻兽仅限精英✦1%捉取，超级需异色超级石重做，日常孵蛋/刷闪推荐排除这两类）
-        if (!mon.shiny && !spec.legend && !spec.mega) {
+        // 1. ✨ 闪光评估（含普通宠、传说/幻兽✦捕捉与超级进化异色石）
+        if (!mon.shiny && !spec.noShiny) {
           const upMon = { ...cloneMon(mon), shiny: true };
-          const r = evalWithUpgradedMon(upMon, inTeamIdx);
-          if (r && r.evalRes.score > baseEval.score + 1e-6) {
-            shinyRecs.push({
-              mon,
-              upgraded: upMon,
-              inTeam: inTeamIdx >= 0,
-              replaced: r.replaced,
-              breedable: !spec.noEgg,
-              deltaScore: r.evalRes.score - baseEval.score,
-              deltaText: formatDelta(r.evalRes, baseEval),
-              afterEval: r.evalRes,
-              team: r.team,
-            });
-          }
+          pushShinyEval(mon, upMon, inTeamIdx, sourceKind, engine.rankOf(mon));
         }
 
         // 2. 💎 进阶 Rank +1 评估
@@ -464,7 +625,30 @@
         if (bestTasteHit) tasteRecs.push(bestTasteHit);
       }
 
-      shinyRecs.sort((a, b) => b.deltaScore - a.deltaScore);
+      // 额外评估：盒子内未闪替补 & 全图鉴新物种异色培养
+      for (let j = 0; j < extraShinyTargets.length; j++) {
+        if (isCancelled()) return null;
+        const item = extraShinyTargets[j];
+        const spec = DEX[item.mon.id];
+        if (!spec) continue;
+        const stepIdx = targets.length + j + 1;
+        const pct = 15 + Math.round((stepIdx / Math.max(1, totalSteps)) * 80);
+        onProgress(pct, `评估新异色培养 ${j + 1}/${extraShinyTargets.length}：${spec.name}…`);
+        await yieldTick();
+        if (isCancelled()) return null;
+        const upMon = item.presetUpgraded || { ...cloneMon(item.mon), shiny: true };
+        pushShinyEval(item.mon, upMon, item.inTeamIdx, item.sourceKind, item.refRank);
+      }
+
+      shinyRecs.sort((a, b) => (b.deltaScore - a.deltaScore) || ((a.sourceKind !== 'new') - (b.sourceKind !== 'new')));
+      // 同物种去重（保留增量最大的一条；相同时优先盒子已有宠）
+      const dedupShiny = [];
+      const seenShinySp = new Set();
+      for (const rec of shinyRecs) {
+        if (seenShinySp.has(rec.mon.id)) continue;
+        seenShinySp.add(rec.mon.id);
+        dedupShiny.push(rec);
+      }
       rankRecs.sort((a, b) => b.deltaScore - a.deltaScore);
       tasteRecs.sort((a, b) => b.deltaScore - a.deltaScore);
 
@@ -474,10 +658,11 @@
         goalTitle,
         unitLabel,
         isEliteBoss,
+        targetMeta,
         baseTeam: displayBaseTeam || baseTeam,
         baseEval,
         baseSummary: formatBase(baseEval),
-        shinyRecs: shinyRecs.slice(0, 8),
+        shinyRecs: dedupShiny.slice(0, 10),
         rankRecs: rankRecs.slice(0, 8),
         rankByRoi: [...rankRecs].sort((a, b) => b.roiPerGem - a.roiPerGem).slice(0, 8),
         tasteRecs: tasteRecs.slice(0, 8),

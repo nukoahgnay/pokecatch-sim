@@ -36,7 +36,7 @@ function hasCompleteCache() {
 }
 
 async function fetchText(url, headers = {}) {
-  const res = await fetch(url, { headers, signal: AbortSignal.timeout(15000) });
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(60000) });
   if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
   return res.text();
 }
@@ -46,7 +46,7 @@ async function checkRemoteBoot(prevMeta, force = false) {
   if (!force && prevMeta?.bootEtag) {
     headers['If-None-Match'] = prevMeta.bootEtag;
   }
-  const res = await fetch(BOOT_URL, { headers, signal: AbortSignal.timeout(10000) });
+  const res = await fetch(BOOT_URL, { headers, signal: AbortSignal.timeout(30000) });
   if (res.status === 304) {
     await res.body?.cancel().catch(() => {});
     return { notModified: true, build: prevMeta.build, appUrl: prevMeta.appUrl, zhUrl: prevMeta.zhUrl, etag: prevMeta.bootEtag };
@@ -287,6 +287,7 @@ function extractGameData(G, win, build) {
       mega: isMega,
       unique: !!mon.unique,
       baby: !!mon.baby,
+      ...(G.SPECIALS?.noShiny?.(mon.id) ? { noShiny: true } : {}),
       region: regKey || null,
       tier: Math.max(0, Math.min(4, gemTier)),
       noEgg: !!(mon.legendary || mon.mythical || mon.unique || isMega || noEggSet.has(mon.id) || noEggSet.has(baseId)),

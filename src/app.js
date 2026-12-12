@@ -307,12 +307,18 @@
     if (kf === 'all' || kf === 'boss') {
       for (const b of DATA.bosses) {
         if (state.region !== 'all' && b.region !== state.region) continue;
-        const bGem = engine.bossEliteGemType(b);
-        if (gemF !== 'all' && bGem !== gemF) continue;
+        const bGems = engine.bossEliteGemTypes(b);
+        if (gemF !== 'all' && !bGems.includes(gemF)) continue;
         const unlocked = engine.isBossEliteUnlocked(b, state.save);
         if (onlyUnl && !unlocked) continue;
-        const remList = hasRealSave ? engine.bossUnclaimedGemTiers(b, state.save, true) : [];
-        if (onlyUnclaimed && !remList.length) continue;
+        const rew = hasRealSave ? engine.bossUnclaimedRewards(b, state.save) : null;
+        if (onlyUnclaimed && rew) {
+          if (gemF !== 'all') {
+            if (!rew.gems.some((g) => g.type === gemF)) continue;
+          } else if (!rew.hasAny) {
+            continue;
+          }
+        }
         if (q) {
           const hit = b.name.toLowerCase().includes(q) ||
             b.zoneName.toLowerCase().includes(q) ||
@@ -321,30 +327,48 @@
         }
         const spec = DEX[b.foeId];
         const cleared = engine.bossEliteCleared(b.zoneId, state.save);
-        const chromaSt = engine.bossChromaStatus(b.zoneId, state.save);
+        const chromaStage = hasRealSave ? engine.bossChromaStage(b, state.save) : 0;
         const flags = [];
-        if (b.mega) flags.push('💎周二超级(蛋白石)');
+        if (b.mega) flags.push('💎周二至尊');
         if (b.roam) flags.push('游走');
         if (b.wb) flags.push('世界首领');
         if (b.when === 'night' || b.moon) flags.push('🌙');
         if (b.weather && DATA.weather[b.weather]) flags.push(DATA.weather[b.weather].icon);
-        if (bGem) flags.push(`💎${TYPES[bGem]?.name || bGem}`);
+        if (bGems.length) flags.push(`💎${bGems.map((t) => TYPES[t]?.name || t).join('/')}`);
         const active = state.targetKind === 'boss' && state.targetKey === b.key;
         const lockTag = hasRealSave && !b.noElite && !b.wb && !unlocked
           ? '<span class="tag locked-tag" title="尚未捕获该神兽，精英模式未解锁">🔒</span>'
           : '';
-        const remTag = (hasRealSave && bGem)
-          ? (remList.length
-              ? `<span class="tag new-clear" title="尚未领取的主属性传说宝石阶数">💎可领 ${remList.map((x) => 'E' + TIER_ROMAN[x.tier]).join('/')}</span>`
-              : '<span class="tag">✓已领完</span>')
-          : '';
-        const progTag = chromaSt === 2
+        let remTag = '';
+        if (hasRealSave && rew && !b.noElite && !b.wb) {
+          if (!rew.hasAny) {
+            remTag = '<span class="tag">✓全完成</span>';
+          } else {
+            const parts = [];
+            if (rew.capture) parts.push('E1捕');
+            if (rew.gems.length) {
+              const gStr = rew.gems.map((g) => `E${TIER_ROMAN[g.tier]}${g.isSecondary ? `(${TYPES[g.type]?.name || g.type})` : ''}`).join('/');
+              parts.push(`💎${gStr}`);
+            }
+            if (rew.items.length) parts.push(`🎁E${rew.items.map((t) => TIER_ROMAN[t]).join('/')}`);
+            if (rew.frame) parts.push(`🖼️E${TIER_ROMAN[rew.frameTier]}`);
+            if (rew.chroma.needed) {
+              parts.push(chromaStage === 2 ? '✦待抓闪' : chromaStage === 1 ? '✦待打闪' : '✦未抓闪');
+            }
+            const shownParts = parts.slice(0, 2).join(' ');
+            const fullTip = `尚未完成：${parts.join(' · ')}`;
+            remTag = `<span class="tag new-clear" title="${esc(fullTip)}">${esc(shownParts)}</span>`;
+          }
+        }
+        const progTag = chromaStage === 3
           ? '<span class="tag shiny" title="已捕获该区异色传说">✦已抓</span>'
-          : chromaSt === 1
-            ? '<span class="tag new-clear" title="已通过 ✦ 异色挑战">✦已过</span>'
-            : cleared > 0
-              ? `<span class="tag rank">E${TIER_ROMAN[cleared]}</span>`
-              : '';
+          : chromaStage === 2
+            ? '<span class="tag new-clear" title="已解锁 1% 异色捕捉">✦待捕</span>'
+            : chromaStage === 1
+              ? '<span class="tag rank" title="已过 E5，可挑战 ✦ 异色">EⅤ</span>'
+              : cleared > 0
+                ? `<span class="tag rank">E${TIER_ROMAN[cleared]}</span>`
+                : '';
         items.push(`
           <button class="boss-item ${active ? 'active' : ''}" data-kind="boss" data-key="${b.key}">
             <div class="boss-item-main">
@@ -440,27 +464,38 @@
     const hurtDiv = cfg.elite ? (C.ELITE.HURT[cfg.elite] ?? DATA.status.bossStatus.HURT) : DATA.status.bossStatus.HURT;
     const curCleared = engine.bossEliteCleared(boss.zoneId, state.save);
     const oldCleared = engine.bossEliteLegacyCleared(boss.zoneId, state.save);
-    const chromaSt = engine.bossChromaStatus(boss.zoneId, state.save);
+    const chromaStage = state.save ? engine.bossChromaStage(boss, state.save) : 0;
     const progText = !state.save
       ? ''
-      : (chromaSt === 2 ? '✦ 已捕获异色' : chromaSt === 1 ? '✦ 已通关（待捕捉）' : curCleared > 0 ? `当前 E${TIER_ROMAN[curCleared]}` : '当前未重打（E0）')
+      : (chromaStage === 3 ? '✦ 已捕获异色' : chromaStage === 2 ? '✦ 已解锁捕捉（待 1% 抓闪）' : chromaStage === 1 ? 'EⅤ 已过（待挑战 ✦ 异色）' : curCleared > 0 ? `当前 E${TIER_ROMAN[curCleared]}` : '当前未重打（E0）')
         + (oldCleared > curCleared ? ` · 旧版历史 E${TIER_ROMAN[oldCleared]}` : '');
     const gem1 = engine.bossEliteGemType(boss, 1);
-    const gem3 = engine.bossEliteGemType(boss, 3);
-    const unclaimedPrim = state.save ? engine.bossUnclaimedGemTiers(boss, state.save, true) : [];
-    const unclaimedAll = state.save ? engine.bossUnclaimedGemTiers(boss, state.save, false) : [];
-    const unclaimedSec = unclaimedAll.filter((x) => x.isSecondary);
-    const unclaimedHint = !state.save || !gem1
+    const gemSecTier = boss.mega ? 5 : 3;
+    const gemSec = engine.bossEliteGemType(boss, gemSecTier);
+    const rew = state.save ? engine.bossUnclaimedRewards(boss, state.save) : null;
+    const gemKindName = boss.mega ? '至尊宝石' : '传说宝石';
+    const gemDesc = !gem1
       ? ''
-      : (unclaimedPrim.length
-          ? ` · 还可领：${unclaimedPrim.map((x) => 'E' + TIER_ROMAN[x.tier]).join('/')}`
-          : ' · 主属性宝石已领完')
-        + (unclaimedSec.length ? `（另 E3 可领副属性${TYPES[unclaimedSec[0].type]?.name || unclaimedSec[0].type}）` : '');
-    const gemLabel = boss.mega
-      ? `${(DEX[boss.foeId]?.types || []).map((t) => TYPES[t]?.name || t).join('/')}蛋白石（周二超级团战，非传说宝石）`
-      : gem1
-        ? `${TYPES[gem1]?.name || gem1}传说宝石（主属性）${unclaimedHint}`
-        : '';
+      : (gemSec && gemSec !== gem1
+          ? `${TYPES[gem1]?.name || gem1}（主）/ ${TYPES[gemSec]?.name || gemSec}（E${TIER_ROMAN[gemSecTier]}副属性）${gemKindName}`
+          : `${TYPES[gem1]?.name || gem1}${gemKindName}`);
+    let unclaimedHint = '';
+    if (rew && !boss.noElite && !boss.wb) {
+      if (!rew.hasAny) {
+        unclaimedHint = ' · 全部奖励与异色捕捉已完成';
+      } else {
+        const todo = [];
+        if (rew.capture) todo.push('EⅠ捕捉');
+        if (rew.gems.length) {
+          todo.push('宝石 ' + rew.gems.map((g) => `E${TIER_ROMAN[g.tier]}(${TYPES[g.type]?.name || g.type})`).join('/'));
+        }
+        if (rew.items.length) todo.push('专属道具 ' + rew.items.map((t) => 'E' + TIER_ROMAN[t]).join('/'));
+        if (rew.frame) todo.push(`E${TIER_ROMAN[rew.frameTier]}头像框`);
+        if (rew.chroma.needed) todo.push(chromaStage === 2 ? '✦待抓异色' : chromaStage === 1 ? '✦待打异色并抓闪' : '✦未抓异色');
+        unclaimedHint = ` · 未完成：${todo.join('、')}`;
+      }
+    }
+    const gemLabel = gemDesc ? `${gemDesc}${unclaimedHint}` : (unclaimedHint ? unclaimedHint.replace(/^ · /, '') : '');
 
     $('#boss-detail').innerHTML = `
       <div class="boss-card-hd">
@@ -725,7 +760,7 @@
           uid: `tpl_${d.id}`,
           id: d.id,
           level: 100,
-          shiny: isMax ? !d.legend : false,
+          shiny: isMax ? !d.noShiny : false,
           rank,
           taste,
           _source: 'tpl',
@@ -903,7 +938,7 @@
     if (!state.lastAuto) {
       body.innerHTML = `
         <div class="empty-hint">
-          点击「⚡ 自动搜索高胜率阵容」，算法会自动遵守对应规则（精英神兽限 1 神兽；精英联盟不限神兽数量、禁止重复物种），从你的盒子或全图鉴里搜出 Top 3 最高胜率阵容。
+          点击「⚡ 自动搜索高胜率阵容」，算法会自动遵守对应规则（精英神兽与精英联盟均限 1 神兽 + 1 Mega、禁止重复物种），从你的盒子或全图鉴里搜出 Top 3 最高胜率阵容，并自动检测可禁用的干扰变化技。
         </div>`;
       return;
     }
@@ -922,6 +957,13 @@
           const subText = r.stats.isLeague
             ? `最弱关 ${((1 - r.stats.avgLossBossHpPct) * 100).toFixed(0)}% · 均 ${r.stats.avgTurns.toFixed(0)} 回合`
             : (wr > 0 ? `胜局均 ${r.stats.avgWinTurns.toFixed(1)} 回合 · 存活 ${r.stats.avgSurvivors.toFixed(1)} 只` : `败局 Boss 剩血 ${(r.stats.avgLossBossHpPct * 100).toFixed(1)}%`);
+          const banTips = Array.isArray(r.banTips) ? r.banTips : [];
+          const banHtml = banTips.length ? `
+            <div style="margin-top:6px;padding:6px 8px;border-radius:6px;background:rgba(245,197,24,0.08);border:1px solid rgba(245,197,24,0.25);font-size:11.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <span>💡 <b>禁招优化</b>：${banTips.map((bt) => `禁用 <b>${esc(bt.monName)}</b> 的「${esc(bt.moveName)}」(${bt.deltaWr >= 0.01 ? `+${(bt.deltaWr * 100).toFixed(1)}% 胜率 → ${(bt.afterWr * 100).toFixed(1)}%` : `Boss 多掉 ${(bt.deltaLossHp * 100).toFixed(1)}% 血`})`).join('；')}</span>
+              <button class="btn ghost xs" data-apply-ban="${idx}">套用禁招并重测</button>
+            </div>
+          ` : '';
           return `
             <div class="rec-card">
               <div class="rec-hd">
@@ -940,6 +982,7 @@
                   </span>
                 `).join('')}
               </div>
+              ${banHtml}
             </div>
           `;
         }).join('')}
@@ -955,6 +998,23 @@
         renderTargetDetail();
         renderSimResult();
         renderPicker();
+      });
+    });
+
+    body.querySelectorAll('[data-apply-ban]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const rec = results[Number(btn.dataset.applyBan)];
+        const tips = rec?.banTips || [];
+        state.team = rec.mons.map((m) => {
+          const copy = cloneMon(m);
+          const extra = tips.filter((t) => t.uid === m.uid).map((t) => t.moveKey);
+          if (extra.length) copy.ban = [...new Set([...(copy.ban || []), ...extra])];
+          return copy;
+        });
+        renderTeamSlots();
+        renderTargetDetail();
+        renderPicker();
+        runManualSim();
       });
     });
   }
@@ -974,11 +1034,22 @@
       return lg ? engine.leagueUnclaimedGemTiers(lg, state.save) : [];
     }
     const b = DATA.bosses.find((x) => x.key === item.key);
-    return b ? engine.bossUnclaimedGemTiers(b, state.save, true).map((x) => x.tier) : [];
+    return b ? engine.bossUnclaimedGemTiers(b, state.save, false).map((x) => x.tier) : [];
   }
 
   function isNewUpgrade(item) {
     if (!item.passed || item.bestTier <= 0) return false;
+    if (item.kind === 'boss' && state.save) {
+      const b = DATA.bosses.find((x) => x.key === item.key);
+      if (b) {
+        const rew = engine.bossUnclaimedRewards(b, state.save);
+        if (rew.gems.some((g) => g.tier <= item.bestTier)) return true;
+        if (rew.items.some((t) => t <= item.bestTier)) return true;
+        if (rew.capture && item.bestTier >= 1) return true;
+        if (rew.frame && item.bestTier >= rew.frameTier) return true;
+        if (rew.chroma.needed && (item.bestTier >= 6 || (b.mega && item.bestTier >= 5))) return true;
+      }
+    }
     const rem = itemUnclaimedGemTiers(item);
     if (state.save && rem.length) return rem.some((t) => t <= item.bestTier);
     return item.bestTier > savedClearedTier(item);
@@ -1077,7 +1148,7 @@
           <b>${passedLeagues.length} / ${all.filter((x) => x.kind === 'league').length}</b>
         </div>
         <div class="kpi-card blue">
-          <small>可打过精英神兽（E1～E5）</small>
+          <small>可打过精英神兽（E1～E5 / ✦）</small>
           <b>${passedEliteBosses.length} / ${all.filter((x) => x.kind === 'boss').length}</b>
         </div>
         <div class="kpi-card ok">
@@ -1103,7 +1174,7 @@
 
     const skipParts = [];
     if (state.scanSkippedLocked > 0) skipParts.push(`未解锁 ${state.scanSkippedLocked} 个`);
-    if (state.scanSkippedClaimed > 0) skipParts.push(`宝石已领完 ${state.scanSkippedClaimed} 个`);
+    if (state.scanSkippedClaimed > 0) skipParts.push(`奖励与抓闪已完成 ${state.scanSkippedClaimed} 个`);
     const skipText = skipParts.length ? ` · 已跳过 ${skipParts.join('、')}` : '';
     $('#scan-summary-line').textContent = all.length
       ? `当前显示 ${shown.length} 项（阈值 ${state.scanThreshold}%${skipText}）`
@@ -1141,11 +1212,18 @@
           ${shown.map((item) => {
             const origIdx = all.indexOf(item);
             const cleared = savedClearedTier(item);
+            const bossObj = item.kind === 'boss' ? DATA.bosses.find((x) => x.key === item.key) : null;
+            const rew = bossObj && state.save ? engine.bossUnclaimedRewards(bossObj, state.save) : null;
             const remTiers = itemUnclaimedGemTiers(item);
             const claimableNow = item.passed ? remTiers.filter((t) => t <= item.bestTier) : [];
+            const canChromaNow = !!(item.passed && rew?.chroma?.needed && (item.bestTier >= 6 || (bossObj?.mega && item.bestTier >= 5)));
             const up = isNewUpgrade(item);
+            const claimBadges = [];
+            if (claimableNow.length) claimBadges.push(`<span class="tag new-clear">💎可领 ${claimableNow.map((t) => 'E' + TIER_ROMAN[t]).join('/')}</span>`);
+            if (canChromaNow) claimBadges.push('<span class="tag shiny">✦可抓闪!</span>');
+            if (!claimBadges.length && up) claimBadges.push('<span class="tag new-clear">可新突破!</span>');
             const tierBadge = item.passed
-              ? `<span class="tag ${item.bestTier > 0 ? 'shiny' : 'rank'}">${tierLabel(item.bestTier)}</span>${claimableNow.length ? ` <span class="tag new-clear">💎可领 ${claimableNow.map((t) => 'E' + TIER_ROMAN[t]).join('/')}</span>` : (up ? ' <span class="tag new-clear">可新突破!</span>' : '')}`
+              ? `<span class="tag ${item.bestTier > 0 ? 'shiny' : 'rank'}">${tierLabel(item.bestTier)}</span>${claimBadges.length ? ' ' + claimBadges.join(' ') : ''}`
               : `<span class="tag ban">未过 ${tierLabel(item.testedTier)}</span>`;
             const monsHtml = (item.mons || []).map((m) =>
               `<span class="rec-mon-chip" style="padding:2px 6px;font-size:11px;"><b>${esc(DEX[m.id]?.name)}</b><span class="muted">R${engine.rankOf(m)}${m.shiny ? '★' : ''}</span></span>`
@@ -1157,22 +1235,39 @@
                   return ts.length ? ` · 💎${ts.map((t) => TYPES[t]?.name || t).join('/')}` : '';
                 })()
               : (() => {
-                  const b = DATA.bosses.find((x) => x.key === item.key);
-                  const gt = b ? engine.bossEliteGemType(b) : null;
-                  return gt ? ` · 💎${TYPES[gt]?.name || gt}` : '';
+                  const gts = bossObj ? engine.bossEliteGemTypes(bossObj) : [];
+                  return gts.length ? ` · 💎${bossObj.mega ? '至尊' : ''}${gts.map((t) => TYPES[t]?.name || t).join('/')}` : '';
                 })();
+            let progCell = '<span class="muted">—</span>';
+            if (state.save) {
+              if (bossObj && rew) {
+                const cStage = rew.chroma.stage;
+                const head = cStage === 3
+                  ? '<span class="tag shiny">✦已抓闪</span>'
+                  : cStage === 2
+                    ? '<span class="tag new-clear">✦待1%抓闪</span>'
+                    : cleared
+                      ? `<span class="tag rank">已过 E${TIER_ROMAN[cleared]}</span>`
+                      : '<span class="muted">未过精英</span>';
+                const todo = [];
+                if (rew.capture) todo.push('E1捕');
+                if (rew.gems.length) todo.push(rew.gems.map((g) => `E${TIER_ROMAN[g.tier]}${g.isSecondary ? `(${TYPES[g.type]?.name || g.type})` : ''}`).join('/'));
+                if (rew.items.length) todo.push(`道具E${rew.items.map((t) => TIER_ROMAN[t]).join('/')}`);
+                if (rew.frame) todo.push(`框E${TIER_ROMAN[rew.frameTier]}`);
+                if (rew.chroma.needed) todo.push(cStage === 2 ? '待抓闪' : cStage === 1 ? '待打✦战' : '未抓闪');
+                progCell = `${head}<div class="muted" style="font-size:10.5px;margin-top:2px;">${todo.length ? '未完成: ' + esc(todo.join(' · ')) : '全部已完成'}</div>`;
+              } else {
+                progCell = `${cleared ? `<span class="tag rank">已过 E${TIER_ROMAN[cleared]}</span>` : '<span class="muted">未过精英</span>'}${remTiers.length ? `<div class="muted" style="font-size:10.5px;margin-top:2px;">未领: ${remTiers.map((t) => 'E' + TIER_ROMAN[t]).join('/')}</div>` : '<div class="muted" style="font-size:10.5px;margin-top:2px;">宝石已领完</div>'}`;
+              }
+            }
             return `
               <tr>
-                <td>${item.kind === 'league' ? '<span class="tag league-tag">🏆 联盟</span>' : '<span class="tag">神兽</span>'}</td>
+                <td>${item.kind === 'league' ? '<span class="tag league-tag">🏆 联盟</span>' : (bossObj?.mega ? '<span class="tag shiny">💎超级</span>' : '<span class="tag">神兽</span>')}</td>
                 <td>
                   <b>${esc(item.name)}</b>
                   <div class="muted" style="font-size:11px;">${esc(REGION_NAMES[item.region] || item.region)} · ${esc(item.zoneName)}${esc(gemInfoHtml)}</div>
                 </td>
-                <td>
-                  ${state.save
-                    ? `${cleared ? `<span class="tag rank">已过 E${TIER_ROMAN[cleared]}</span>` : '<span class="muted">未过精英</span>'}${remTiers.length ? `<div class="muted" style="font-size:10.5px;margin-top:2px;">未领: ${remTiers.map((t) => 'E' + TIER_ROMAN[t]).join('/')}</div>` : '<div class="muted" style="font-size:10.5px;margin-top:2px;">宝石已领完</div>'}`
-                    : '<span class="muted">—</span>'}
-                </td>
+                <td>${progCell}</td>
                 <td>${tierBadge}</td>
                 <td><b class="wr-big ${wrClass(item.winRate)}" style="font-size:15px;">${(item.winRate * 100).toFixed(1)}%</b></td>
                 <td><div class="rec-mons">${monsHtml}</div></td>
@@ -1332,7 +1427,7 @@
           uid: `cust_${d.id}_${Math.random().toString(36).slice(2, 6)}`,
           id: d.id,
           level: 100,
-          shiny: isMax ? !d.legend : false,
+          shiny: isMax ? !d.noShiny : false,
           rank,
           taste,
           _source: 'tpl',
@@ -2152,14 +2247,15 @@
           <select id="adv-tier">
             <option value="0" ${state.adviseTier === 0 ? 'selected' : ''}>普通传说战</option>
             ${[1, 2, 3, 4, 5].map((t) => `<option value="${t}" ${state.adviseTier === t ? 'selected' : ''}>精英 ${TIER_ROMAN[t]}</option>`).join('')}
+            <option value="6" ${state.adviseTier === 6 ? 'selected' : ''}>精英 ✦（异色）</option>
           </select>
         </label>
-        <div class="muted small" style="align-self:center;">提示：自动以当前 Box 最强阵容为基准，同时检测主力与潜力替补升级后的胜率提升。</div>
+        <div class="muted small" style="align-self:center;">提示：自动以当前 Box 最强阵容为基准，除评估主力/替补升级外，也会从全图鉴中搜索值得新培养的异色（含神兽与 Mega）。</div>
       `;
       $('#adv-boss-key').addEventListener('change', (e) => { state.adviseBossKey = e.target.value; });
       $('#adv-tier').addEventListener('change', (e) => { state.adviseTier = Number(e.target.value); });
     } else if (g === 'elite-league') {
-      if (state.adviseTier < 1) state.adviseTier = 1;
+      if (state.adviseTier < 1 || state.adviseTier > 5) state.adviseTier = Math.min(5, Math.max(1, state.adviseTier));
       wrap.innerHTML = `
         <label class="field">
           <span>目标精英联盟</span>
@@ -2302,9 +2398,20 @@
     if (!r) return;
 
     const rankList = state.adviseRankSort === 'roi' ? r.rankByRoi : r.rankRecs;
-    const roleTag = (it) => it.inTeam
-      ? '<span class="tag rank">主力</span>'
-      : `<span class="tag">替补→换${esc(DEX[it.replaced?.id]?.name || '')}</span>`;
+    const roleTag = (it) => {
+      if (it.sourceKind === 'new') {
+        return `<span class="tag shiny" title="不在当前主力中的全新异色培养目标（按 Lv.100 R${it.refRank} 评估）">🆕 新育异色(R${it.refRank})→换${esc(DEX[it.replaced?.id]?.name || '')}</span>`;
+      }
+      return it.inTeam
+        ? '<span class="tag rank">主力</span>'
+        : `<span class="tag">替补→换${esc(DEX[it.replaced?.id]?.name || '')}</span>`;
+    };
+    const canApplyToSim = !!(r.targetMeta && (r.goal === 'elite-boss' || r.goal === 'elite-league'));
+    const shinyModeHint = state.shinyDexMode === 'max20'
+      ? '满闪图鉴 +20%'
+      : state.shinyDexMode === 'legacy10'
+        ? '固定 +10%'
+        : '按地区异色图鉴 0~+20%';
 
     wrap.innerHTML = `
       <div class="panel">
@@ -2318,25 +2425,28 @@
       </div>
 
       <div class="advise-cols">
-        <!-- 1. 闪光推荐 -->
+        <!-- 1. 闪光 / 新育异色推荐 -->
         <div class="panel">
           <div class="panel-hd">
-            <h2>✨ 推荐刷闪 / 孵闪榜</h2>
-            <span class="muted small">+10% 全属性</span>
+            <h2>✨ 推荐刷闪 / 新育异色榜</h2>
+            <span class="muted small">${shinyModeHint}</span>
           </div>
           ${r.shinyRecs.length ? r.shinyRecs.map((it, idx) => `
             <div class="advise-card">
               <div class="advise-card-hd">
-                <span><b>#${idx + 1} ${esc(DEX[it.mon.id]?.name)}</b> <span class="muted">R${engine.rankOf(it.mon)}</span></span>
+                <span><b>#${idx + 1} ${esc(DEX[it.mon.id]?.name)}</b> <span class="muted">R${it.sourceKind === 'new' ? it.refRank : engine.rankOf(it.mon)}${it.shinyBonusPct != null ? ` · ✨+${it.shinyBonusPct}%` : ''}</span></span>
                 <span>
                   ${roleTag(it)}
-                  ${it.breedable ? '<span class="tag new-clear">可培育屋孵蛋</span>' : '<span class="tag legend">不可孵蛋</span>'}
+                  <span class="tag ${esc(it.shinySourceClass || '')}">${esc(it.shinySource || (it.breedable ? '可培育屋孵蛋' : '不可孵蛋'))}</span>
                 </span>
               </div>
               <div class="advise-delta">${esc(it.deltaText)}</div>
-              <div class="advise-sub">${DEX[it.mon.id].types.map(typeChipHtml).join(' ')}</div>
+              <div class="advise-sub" style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                <span>${DEX[it.mon.id].types.map(typeChipHtml).join(' ')}</span>
+                ${canApplyToSim && it.team?.length ? `<button class="btn ghost xs" data-apply-advise="shiny:${idx}">套用到模拟器</button>` : ''}
+              </div>
             </div>
-          `).join('') : '<div class="empty-hint">当前主力与候选已全部闪光，或单只补闪对当前目标无明显增量。</div>'}
+          `).join('') : '<div class="empty-hint">当前主力与潜力新宠异色化后对当前目标无明显增量。</div>'}
         </div>
 
         <!-- 2. 进阶 Rank 推荐 -->
@@ -2362,7 +2472,10 @@
                   <span>${roleTag(it)} ${affordTag}</span>
                 </div>
                 <div class="advise-delta">${esc(it.deltaText)}</div>
-                <div class="advise-sub">消耗：${esc(g.gemLabel)} × ${g.need}</div>
+                <div class="advise-sub" style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                  <span>消耗：${esc(g.gemLabel)} × ${g.need}</span>
+                  ${canApplyToSim && it.team?.length ? `<button class="btn ghost xs" data-apply-advise="rank:${idx}">套用到模拟器</button>` : ''}
+                </div>
               </div>
             `;
           }).join('') : '<div class="empty-hint">主力均已满阶 R5，或单次进阶对当前目标无明显增量。</div>'}
@@ -2383,7 +2496,10 @@
               <div class="advise-delta">${esc(it.deltaText)}</div>
               <div class="advise-sub">
                 <div>当前：${esc(engine.tasteSummary(it.mon.taste))}</div>
-                <div style="color:#ffd670;margin-top:2px;">建议：${esc(it.tasteLabel)}</div>
+                <div style="color:#ffd670;margin-top:2px;display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                  <span>建议：${esc(it.tasteLabel)}</span>
+                  ${canApplyToSim && it.team?.length ? `<button class="btn ghost xs" data-apply-advise="taste:${idx}">套用到模拟器</button>` : ''}
+                </div>
               </div>
             </div>
           `).join('') : '<div class="empty-hint">主力口味已接近最优，或喂味对当前目标无明显增量。</div>'}
@@ -2395,6 +2511,28 @@
       btn.addEventListener('click', () => {
         state.adviseRankSort = btn.dataset.rsort;
         renderAdviseResults();
+      });
+    });
+
+    wrap.querySelectorAll('[data-apply-advise]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [cat, idxStr] = btn.dataset.applyAdvise.split(':');
+        const list = cat === 'shiny' ? r.shinyRecs : cat === 'rank' ? rankList : r.tasteRecs;
+        const item = list[Number(idxStr)];
+        if (!item?.team?.length || !r.targetMeta) return;
+        state.targetKind = r.targetMeta.kind;
+        state.targetKey = r.targetMeta.key;
+        state.eliteTier = r.targetMeta.eliteTier;
+        state.isNight = !!r.targetMeta.isNight;
+        if (r.targetMeta.kind === 'boss') state.weather = r.targetMeta.weather;
+        state.team = item.team.map((m) => cloneMon(m));
+        state.lastSim = null;
+        switchView('sim');
+        renderTargetList();
+        renderTargetDetail();
+        renderTeamSlots();
+        renderPicker();
+        runManualSim();
       });
     });
   }
@@ -2836,18 +2974,22 @@
   }
 
   function renderGemFilterSelects() {
-    // 统计每种传说宝石对应的精英神兽（严格主属性）+ 精英联盟数量；若勾选「仅未领奖励」则只计还有未领宝石的目标
+    // 统计每种属性对应的精英神兽（含第一+第二属性传说宝石与周二至尊宝石）+ 精英联盟数量
     const hasRealSave = !!(state.save?.raw?.dex || state.save?.raw?.adv);
     const buildOpts = (onlyUnclaimed, onlyUnlocked) => {
       const counts = {};
       const filterUncl = onlyUnclaimed && hasRealSave;
       const filterUnl = onlyUnlocked && hasRealSave;
       for (const b of DATA.bosses) {
-        const gt = engine.bossEliteGemType(b);
-        if (!gt) continue;
+        const gts = engine.bossEliteGemTypes(b);
+        if (!gts.length) continue;
         if (filterUnl && !engine.isBossEliteUnlocked(b, state.save)) continue;
-        if (filterUncl && !engine.bossUnclaimedGemTiers(b, state.save, true).length) continue;
-        counts[gt] = (counts[gt] || 0) + 1;
+        if (filterUncl) {
+          const unclaimedTypes = [...new Set(engine.bossUnclaimedGemTiers(b, state.save, false).map((g) => g.type))];
+          for (const gt of unclaimedTypes) counts[gt] = (counts[gt] || 0) + 1;
+        } else {
+          for (const gt of gts) counts[gt] = (counts[gt] || 0) + 1;
+        }
       }
       for (const lg of LEAGUES) {
         if (filterUnl && !engine.isLeagueEliteUnlocked(lg, state.save)) continue;
@@ -2858,10 +3000,10 @@
       }
       const suffix = filterUncl ? '个可领' : '个目标';
       return [
-        `<option value="all">💎 全部传说宝石（${filterUncl ? '仅还有奖励' : '不限属性'}）</option>`,
+        `<option value="all">💎✦ 全部目标（${filterUncl ? '含未领宝石/框/抓闪' : '不限属性'}）</option>`,
         ...Object.values(TYPES)
           .filter((t) => counts[t.key] > 0)
-          .map((t) => `<option value="${t.key}">💎 ${esc(t.name)}传说宝石（${counts[t.key]} ${suffix}）</option>`),
+          .map((t) => `<option value="${t.key}">💎 ${esc(t.name)}宝石（${counts[t.key]} ${suffix}）</option>`),
       ].join('');
     };
     if ($('#target-gem-filter')) {
@@ -3119,7 +3261,7 @@
         if (!d) continue;
         m.level = 100;
         m.rank = C.RANK_MAX;
-        m.shiny = !d.legend;
+        m.shiny = !d.noShiny;
       }
       state.lastCustomResult = null;
       renderCustomSlots();

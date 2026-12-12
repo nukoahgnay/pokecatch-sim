@@ -1478,18 +1478,42 @@
 
       const candKey = (m) => (isMegaMon(m) ? (`m:${m.id}:${m.shiny ? 1 : 0}`) : speciesKey(m, elite));
       const bestByKey = new Map();
+      const altByKey = new Map();
       for (const s of scoredAll) {
         const k = candKey(s.mon);
         const prev = bestByKey.get(k);
-        if (!prev || s.totalScore > prev.totalScore) bestByKey.set(k, s);
+        if (!prev || s.totalScore > prev.totalScore) {
+          if (prev && elite) {
+            const curAlt = altByKey.get(k);
+            if (!curAlt || prev.survivalTurns > curAlt.survivalTurns) altByKey.set(k, prev);
+          }
+          bestByKey.set(k, s);
+        } else if (elite) {
+          const curAlt = altByKey.get(k);
+          if (!curAlt || s.survivalTurns > curAlt.survivalTurns || s.dotTotal > curAlt.dotTotal) {
+            altByKey.set(k, s);
+          }
+        }
       }
-      const deduped = [...bestByKey.values()].sort((a, b) => b.totalScore - a.totalScore);
+      const dedupedList = [...bestByKey.values()];
+      // 精英模式允许同物种保留第 2 个差异化备选（如更肉口味/异色/不同异常配置），入队仍由 canAdd 严格禁同种
+      if (elite) {
+        for (const [k, alt] of altByKey.entries()) {
+          const best = bestByKey.get(k);
+          if (!best || alt.mon.uid === best.mon.uid) continue;
+          const meaningfulDiff =
+            (alt.survivalTurns >= best.survivalTurns * 1.15 && alt.totalScore >= best.totalScore * 0.72) ||
+            (alt.dotTotal > best.dotTotal * 1.15 && alt.totalScore >= best.totalScore * 0.65);
+          if (meaningfulDiff) dedupedList.push(alt);
+        }
+      }
+      const deduped = dedupedList.sort((a, b) => b.totalScore - a.totalScore);
       if (!deduped.length) return null;
 
       const candSet = new Map();
       const addTop = (arr, n, targetMap = candSet) => {
         for (let i = 0; i < Math.min(n, arr.length); i++) {
-          targetMap.set(candKey(arr[i].mon), arr[i]);
+          targetMap.set(arr[i].mon.uid, arr[i]);
         }
       };
       const nonLegends = deduped.filter((x) => !x.isLegend);
@@ -1736,6 +1760,52 @@
         + teamPowerTieBreaker(teamArr, eliteTier);
     }
 
+    // 自动检测队伍中是否存在「禁用某干扰变化技后胜率明显上升」的优化机会（同种子 CRN 对照）
+    function suggestTeamMoveBans(teamMons, boss, baseStats, options = {}) {
+      if (!teamMons?.length || !boss) return [];
+      const eliteTier = options.eliteTier || 0;
+      const isNight = options.isNight ?? (boss.when === 'night' || !!boss.moon);
+      const weather = options.weather !== undefined ? options.weather : boss.weather;
+      const runs = options.runs || 160;
+      const seed = options.seed || 884201;
+      const foeSpec = DEX[boss.foeId];
+      if (!foeSpec) return [];
+      const baseRes = simulateTeam(teamMons, boss, { eliteTier, isNight, weather, runs, seed, meter: false });
+      const tips = [];
+
+      for (let i = 0; i < teamMons.length; i++) {
+        const m = teamMons[i];
+        const compiled = getCompiledMoves(m);
+        const curBans = new Set(Array.isArray(m.ban) ? m.ban : []);
+        const activeSts = compiled.sts.filter((s) => s.lv <= m.level && !curBans.has(s.key) && typeEff(s.type, foeSpec.types, true) !== 0);
+        if (!activeSts.length) continue;
+        // 仅测试该宠实际会优先选用的最后一个有效变化技（与 pickStatusMove 一致）
+        const activeMove = activeSts[activeSts.length - 1];
+        const altTeam = teamMons.map((x, idx) => idx === i
+          ? { ...x, ban: [...curBans, activeMove.key] }
+          : x
+        );
+        const altRes = simulateTeam(altTeam, boss, { eliteTier, isNight, weather, runs, seed, meter: false });
+        const dWr = altRes.winRate - baseRes.winRate;
+        const dLossHp = baseRes.avgLossBossHpPct - altRes.avgLossBossHpPct;
+        if (dWr >= 0.02 || (baseRes.winRate < 0.99 && dWr >= -0.005 && dLossHp >= 0.03)) {
+          tips.push({
+            uid: m.uid,
+            id: m.id,
+            monName: DEX[m.id]?.name || `#${m.id}`,
+            moveKey: activeMove.key,
+            moveName: MOVES[activeMove.key]?.name || activeMove.key,
+            status: activeMove.status,
+            deltaWr: dWr,
+            deltaLossHp: dLossHp,
+            afterWr: altRes.winRate,
+          });
+        }
+      }
+      tips.sort((a, b) => (b.deltaWr - a.deltaWr) || (b.deltaLossHp - a.deltaLossHp));
+      return tips;
+    }
+
     function findBestTeams(poolMons, boss, options = {}) {
       const plan = buildSearchPlan(poolMons, boss, options);
       if (!plan) return [];
@@ -1862,7 +1932,16 @@
         (a.stats.avgLossBossHpPct - b.stats.avgLossBossHpPct) ||
         (calcTeamObjective(b.stats, b.mons, plan.eliteTier) - calcTeamObjective(a.stats, a.mons, plan.eliteTier))
       );
-      return finals.slice(0, topK);
+      const topOut = finals.slice(0, topK);
+      for (const rec of topOut) {
+        rec.banTips = suggestTeamMoveBans(rec.mons, boss, rec.stats, {
+          eliteTier: plan.eliteTier,
+          isNight: plan.isNight,
+          weather: plan.weather,
+          runs: Math.min(180, verifyRuns),
+        });
+      }
+      return topOut;
     }
 
     // 异步分片版本 v2（给浏览器 UI 用，避免主线程卡顿，支持取消）
@@ -2034,8 +2113,22 @@
         (a.stats.avgLossBossHpPct - b.stats.avgLossBossHpPct) ||
         (calcTeamObjective(b.stats, b.mons, plan.eliteTier) - calcTeamObjective(a.stats, a.mons, plan.eliteTier))
       );
+      const topOut = finals.slice(0, topK);
+      if (!isCancelled()) {
+        onProgress(98, '检查是否存在可禁用的干扰变化技…');
+        await yieldTick();
+        for (const rec of topOut) {
+          if (isCancelled()) break;
+          rec.banTips = suggestTeamMoveBans(rec.mons, boss, rec.stats, {
+            eliteTier: plan.eliteTier,
+            isNight: plan.isNight,
+            weather: plan.weather,
+            runs: Math.min(160, verifyRuns),
+          });
+        }
+      }
       onProgress(100, '自动配队搜索完成');
-      return finals.slice(0, topK);
+      return topOut;
     }
 
     /* ====================================================================
@@ -3045,16 +3138,26 @@
       return { mons: bestTeam.map((x) => x.mon), stats: verified };
     }
 
+    // 1:1 复刻游戏 LegendZones.eliteGem：
+    // 普通精英神兽：E1/E2/E4 掉主属性传说宝石(:3)，E3 掉副属性传说宝石(:3，单属性则仍为主属性)
+    // 周二传说超级团战(boss.mega)：E2/E4 掉主属性至尊宝石(:4)，E5 掉副属性至尊宝石(:4，单属性则仍为主属性)
     function bossEliteGemType(boss, tier = 1) {
-      if (!boss || boss.noElite || boss.wb || boss.mega) return null;
+      if (!boss || boss.noElite || boss.wb) return null;
       const ts = DEX[boss.foeId]?.types || [];
-      if (tier === 3 && ts[1]) return ts[1];
-      return ts[0] || null;
+      if (!ts.length) return null;
+      if (boss.mega) {
+        return (tier === 5 && ts[1]) ? ts[1] : ts[0];
+      }
+      return (tier === 3 && ts[1]) ? ts[1] : ts[0];
     }
 
     function bossEliteGemTypes(boss) {
-      const g = bossEliteGemType(boss, 1);
-      return g ? [g] : [];
+      if (!boss || boss.noElite || boss.wb) return [];
+      const ts = DEX[boss.foeId]?.types || [];
+      if (!ts.length) return [];
+      // 盖诺赛克特 E1~E4 全是卡带道具，无宝石掉落
+      if (boss.zoneId === 649) return [];
+      return [...new Set(ts)];
     }
 
     function leagueEliteGemTypes(league) {
@@ -3073,7 +3176,7 @@
       return set;
     }
 
-    // v0.6.0 精英重做进度读取（1:1 复刻游戏 LegendZones.eliteBest：优先读重做字段 rec.r.t，旧版 rec.t 仅作历史记录）
+    // v0.6+ 精英重做进度读取（1:1 复刻游戏 LegendZones.eliteBest：优先读重做字段 rec.r.t，旧版 rec.t 仅作历史记录）
     function bossEliteCleared(zoneId, save) {
       const rec = save?.elite?.[zoneId];
       if (!rec) return 0;
@@ -3094,33 +3197,84 @@
       return cx.caught ? 2 : cx.won ? 1 : 0;
     }
 
+    // 1:1 复刻游戏 LegendZones.chromaStage：0=未解锁E5, 1=待过✦战(仅普通神兽), 2=待1%抓闪, 3=已捕获异色
+    function bossChromaStage(boss, save) {
+      if (!boss || boss.noElite || boss.wb) return 0;
+      const cx = save?.elite?.[boss.zoneId]?.cx;
+      const cleared = bossEliteCleared(boss.zoneId, save);
+      if (boss.mega) {
+        return cx?.caught ? 3 : cleared >= 5 ? 2 : 0;
+      }
+      return cx?.caught ? 3 : cx?.won ? 2 : cleared >= 5 ? 1 : 0;
+    }
+
     const ELITE_ITEM_TIERS = { '487:1': 1, '720:1': 1, '649:1': 1, '649:2': 1, '649:3': 1, '649:4': 1 };
 
-    // 返回该神兽当前存档仍可领取传说宝石的阶数列表（primaryOnly=true 时仅算主属性宝石，与筛选口径一致）
-    function bossUnclaimedGemTiers(boss, save, primaryOnly = true) {
-      if (!boss || boss.noElite || boss.wb || boss.mega) return [];
+    function resolveEliteGotMap(boss, save) {
+      const rec = save?.elite?.[boss.zoneId];
+      if (rec?.got && typeof rec.got === 'object') return rec.got;
+      if (rec && (rec.t || 0) > 0) {
+        const legacyMap = boss.mega
+          ? { 1: 'capture', 2: 'gem', 3: 'frame', 4: 'gem', 5: 'gem' }
+          : { 1: 'gem', 2: 'gem', 3: 'frame', 4: 'gem', 5: 'frame' };
+        const got = {};
+        for (let k = 1; k <= Math.min(5, rec.t); k++) {
+          got[k] = (!boss.mega && ELITE_ITEM_TIERS[`${boss.zoneId}:${k}`]) ? 'item' : legacyMap[k];
+        }
+        return got;
+      }
+      return {};
+    }
+
+    // 返回该神兽/周二超级首领当前存档仍可领取宝石的阶数列表（默认包含第一+第二属性宝石）
+    function bossUnclaimedGemTiers(boss, save, primaryOnly = false) {
+      if (!boss || boss.noElite || boss.wb) return [];
       const ts = DEX[boss.foeId]?.types || [];
       if (!ts.length) return [];
-      const rec = save?.elite?.[boss.zoneId];
-      let got = rec?.got;
-      if (!got && rec && (rec.t || 0) > 0) {
-        const legacyMap = { 1: 'gem', 2: 'gem', 3: 'frame', 4: 'gem', 5: 'frame' };
-        got = {};
-        for (let k = 1; k <= Math.min(5, rec.t); k++) {
-          got[k] = ELITE_ITEM_TIERS[`${boss.zoneId}:${k}`] ? 'item' : legacyMap[k];
-        }
-      }
-      got = got || {};
+      const got = resolveEliteGotMap(boss, save);
       const out = [];
-      for (let t = 1; t <= 4; t++) {
-        if (ELITE_ITEM_TIERS[`${boss.zoneId}:${t}`]) continue;
+      const gemTiers = boss.mega ? [2, 4, 5] : [1, 2, 3, 4];
+      const gemTier = boss.mega ? 4 : 3;
+      for (const t of gemTiers) {
+        if (!boss.mega && ELITE_ITEM_TIERS[`${boss.zoneId}:${t}`]) continue;
         if (got[t] === 'gem') continue;
-        const gemType = (t === 3 && ts[1]) ? ts[1] : ts[0];
-        const isSecondary = t === 3 && !!ts[1] && ts[1] !== ts[0];
+        const isSecTier = boss.mega ? (t === 5) : (t === 3);
+        const gemType = (isSecTier && ts[1]) ? ts[1] : ts[0];
+        const isSecondary = isSecTier && !!ts[1] && ts[1] !== ts[0];
         if (primaryOnly && isSecondary) continue;
-        out.push({ tier: t, type: gemType, isSecondary });
+        out.push({ tier: t, type: gemType, isSecondary, gemTier });
       }
       return out;
+    }
+
+    // 统一返回该 Boss 当前存档所有未完成奖励（宝石[主+副属性/至尊]、专属道具、Mega 首通捕捉、头像框、✦异色挑战与捕捉）
+    function bossUnclaimedRewards(boss, save) {
+      if (!boss || boss.noElite || boss.wb) {
+        return { gems: [], items: [], capture: false, frame: false, chroma: { stage: 0, needed: false }, hasAny: false };
+      }
+      const got = resolveEliteGotMap(boss, save);
+      const gems = bossUnclaimedGemTiers(boss, save, false);
+      const items = [];
+      if (!boss.mega) {
+        for (let t = 1; t <= 4; t++) {
+          if (ELITE_ITEM_TIERS[`${boss.zoneId}:${t}`] && got[t] !== 'item') items.push(t);
+        }
+      }
+      const capture = !!boss.mega && got[1] !== 'capture';
+      const frameTier = boss.mega ? 3 : 5;
+      const frame = got[frameTier] !== 'frame';
+      const chromaStage = bossChromaStage(boss, save);
+      const chromaNeeded = chromaStage < 3;
+      const hasAny = gems.length > 0 || items.length > 0 || capture || frame || chromaNeeded;
+      return {
+        gems,
+        items,
+        capture,
+        frame,
+        frameTier,
+        chroma: { stage: chromaStage, needed: chromaNeeded },
+        hasAny,
+      };
     }
 
     function leagueUnclaimedGemTiers(league, save) {
@@ -3210,17 +3364,38 @@
         for (const b of DATA.bosses || []) {
           if (region !== 'all' && b.region !== region) continue;
           if (targetTier !== 'max' && targetTier > 0 && b.noElite) continue;
-          if (gemType !== 'all' && bossEliteGemType(b) !== gemType) continue;
+          if (targetTier === 6 && b.mega) continue; // 周二超级首领通 E5 后直接 1% 抓闪，无独立 E6 战
+          const bGemTypes = bossEliteGemTypes(b);
+          if (gemType !== 'all' && !bGemTypes.includes(gemType)) continue;
           // 扫描精英（'max' 或 E1~E6）且开启「仅扫描已解锁」时，按游戏 LegendZones.eliteShown 规则过滤未解锁神兽
           if (onlyUnlocked && targetTier !== 0 && !isBossEliteUnlocked(b, save, ownedSet)) {
             skippedLocked++;
             continue;
           }
-          if (onlyUnclaimed && targetTier !== 0 && targetTier !== 6) {
-            const rem = bossUnclaimedGemTiers(b, save, true);
-            if (!rem.length || (targetTier !== 'max' && !rem.some((x) => x.tier === targetTier))) {
+          if (onlyUnclaimed && targetTier !== 0) {
+            const rew = bossUnclaimedRewards(b, save);
+            if (targetTier === 6) {
+              if (!rew.chroma.needed) { skippedClaimed++; continue; }
+            } else if (gemType !== 'all') {
+              const matchGems = rew.gems.filter((g) => g.type === gemType);
+              if (!matchGems.length || (targetTier !== 'max' && !matchGems.some((g) => g.tier === targetTier))) {
+                skippedClaimed++;
+                continue;
+              }
+            } else if (!rew.hasAny) {
               skippedClaimed++;
               continue;
+            } else if (targetTier !== 'max') {
+              const tierUnclaimed =
+                rew.gems.some((g) => g.tier === targetTier) ||
+                rew.items.includes(targetTier) ||
+                (rew.capture && targetTier === 1) ||
+                (rew.frame && targetTier === rew.frameTier) ||
+                (rew.chroma.needed && targetTier === 5 && bossEliteCleared(b.zoneId, save) < 5);
+              if (!tierUnclaimed) {
+                skippedClaimed++;
+                continue;
+              }
             }
           }
           tasks.push({ kind: 'boss', target: b });
@@ -3281,6 +3456,13 @@
                   const r5 = quickBestBossTeam(poolMons, boss, 5, verifyRuns);
                   if (r5 && r5.stats.winRate >= threshold) {
                     bestPassTier = 5; bestPassObj = r5;
+                    // 若 E5 已过且普通神兽存在 ✦ 异色挑战，继续向上探测 E6（✦ 异色）
+                    if (!boss.mega && !boss.noElite && boss.chromaKnobs) {
+                      const r6 = quickBestBossTeam(poolMons, boss, 6, verifyRuns);
+                      if (r6 && r6.stats.winRate >= threshold) {
+                        bestPassTier = 6; bestPassObj = r6;
+                      }
+                    }
                   } else {
                     const r4 = quickBestBossTeam(poolMons, boss, 4, verifyRuns);
                     if (r4 && r4.stats.winRate >= threshold) { bestPassTier = 4; bestPassObj = r4; }
@@ -3419,11 +3601,14 @@
       bossEliteGemType,
       bossEliteGemTypes,
       bossUnclaimedGemTiers,
+      bossUnclaimedRewards,
       leagueUnclaimedGemTiers,
       bossEliteCleared,
       bossEliteLegacyCleared,
       bossChromaStatus,
+      bossChromaStage,
       leagueEliteGemTypes,
+      suggestTeamMoveBans,
       isBossEliteUnlocked,
       isLeagueEliteUnlocked,
       scanBoxClearancesAsync,
