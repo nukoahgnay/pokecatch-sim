@@ -620,7 +620,7 @@ function extractGameData(G, win, build) {
     SPREAD: BB.SPREAD,
   };
 
-  // 9. 进化链（为后续“推荐养成”功能预留完整数据）
+  // 9. 进化链（为后续“推荐养成”功能预留完整数据）与超级石映射（用于自由拆装超级石模拟）
   const evolutions = {};
   for (const [fromId, list] of Object.entries(G.EVOLUTIONS || {})) {
     evolutions[fromId] = list.map((e) => ({
@@ -630,6 +630,11 @@ function extractGameData(G, win, build) {
       party: e.party || null,
     }));
   }
+  const megaGems = (G.MEGA_GEMS || []).map((g) => ({
+    key: g.key,
+    mega: g.mega,
+    base: G.FORMS?.baseOf?.(g.mega) ?? g.mega,
+  }));
 
   return {
     meta: {
@@ -721,6 +726,7 @@ function extractGameData(G, win, build) {
     pokedex,
     moves,
     evolutions,
+    megaGems,
   };
 }
 

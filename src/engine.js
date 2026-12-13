@@ -315,6 +315,91 @@
       return !!(mon && DEX[mon.id]?.mega);
     }
 
+    function origUidOf(mon) {
+      return mon?._origUid || mon?.uid || '';
+    }
+
+    const MEGA_GEM_BY_MEGA = new Map();
+    const MEGA_GEMS_BY_BASE = new Map();
+    for (const g of DATA.megaGems || []) {
+      MEGA_GEM_BY_MEGA.set(g.mega, g);
+      if (!MEGA_GEMS_BY_BASE.has(g.base)) MEGA_GEMS_BY_BASE.set(g.base, []);
+      MEGA_GEMS_BY_BASE.get(g.base).push(g);
+    }
+
+    // 自由拆装超级石扩展（实机 a.Mega 规则：非至尊/非传说 Mega 可随时免费取回超级石退回基础形态且保留等级/Rank/闪光/口味/禁招；
+    // 若存档 mega 背包有对应闲置超级石，基础形态也可临时装石变 Mega；所有虚拟形态共享 _origUid 严禁同物理个体同队重复上场）
+    function expandMegaSwapPool(poolMons, saveRaw = null) {
+      if (!Array.isArray(poolMons) || !poolMons.length) return [];
+      const megaBag = (saveRaw || shinyDexRaw)?.mega || null;
+      const ownedMegaKeys = new Set();
+      for (let i = 0; i < poolMons.length; i++) {
+        const m = poolMons[i];
+        if (m && DEX[m.id]?.mega) ownedMegaKeys.add(`${m.id}:${m.shiny ? 1 : 0}`);
+      }
+      const readyCount = (gemKey, isShiny) => {
+        if (!megaBag) return 0;
+        const bag = isShiny ? megaBag.s : megaBag.g;
+        const row = bag?.[gemKey];
+        return Array.isArray(row) ? Math.max(0, Math.floor(+row[0] || 0)) : 0;
+      };
+
+      const out = [];
+      for (let i = 0; i < poolMons.length; i++) {
+        const m = poolMons[i];
+        if (!m || !DEX[m.id]) continue;
+        out.push(m);
+        if (m._source === 'tpl' || m._megaSwap) continue; // 全图鉴模板池已同时含 Mega 与基础形态，无需重复扩展
+        const sp = DEX[m.id];
+        const baseUid = origUidOf(m);
+
+        if (sp.mega && !sp.legend) {
+          // 1) 普通 Mega 拆石退回基础形态（只要不是 8 只无超级石的至尊传说 Mega）
+          const baseId = sp.base;
+          if (baseId && baseId !== m.id && DEX[baseId]) {
+            const gemInfo = MEGA_GEM_BY_MEGA.get(m.id);
+            out.push({
+              ...m,
+              uid: `${baseUid}__demega`,
+              _origUid: baseUid,
+              id: baseId,
+              _megaSwap: { kind: 'demega', fromId: m.id, toId: baseId, gemKey: gemInfo?.key || null },
+            });
+            // 1b) 若同物种另有闲置超级石（例如喷火龙 X ↔ Y），支持换石切换形态
+            const altGems = MEGA_GEMS_BY_BASE.get(baseId) || [];
+            for (const ag of altGems) {
+              if (ag.mega === m.id || !DEX[ag.mega]) continue;
+              if (readyCount(ag.key, !!m.shiny) > 0 && !ownedMegaKeys.has(`${ag.mega}:${m.shiny ? 1 : 0}`)) {
+                out.push({
+                  ...m,
+                  uid: `${baseUid}__mswap_${ag.mega}`,
+                  _origUid: baseUid,
+                  id: ag.mega,
+                  _megaSwap: { kind: 'swap', fromId: m.id, toId: ag.mega, gemKey: ag.key },
+                });
+              }
+            }
+          }
+        } else if (!sp.mega && megaBag) {
+          // 2) 基础形态若有对应颜色的闲置超级石（普通石给普通宠，异色石给异色宠），支持临时装石进化
+          const gems = MEGA_GEMS_BY_BASE.get(m.id) || [];
+          for (const g of gems) {
+            if (!DEX[g.mega]) continue;
+            if (readyCount(g.key, !!m.shiny) > 0 && !ownedMegaKeys.has(`${g.mega}:${m.shiny ? 1 : 0}`)) {
+              out.push({
+                ...m,
+                uid: `${baseUid}__mequip_${g.mega}`,
+                _origUid: baseUid,
+                id: g.mega,
+                _megaSwap: { kind: 'equip', fromId: m.id, toId: g.mega, gemKey: g.key },
+              });
+            }
+          }
+        }
+      }
+      return out;
+    }
+
     function rankOf(mon) {
       return Math.min(C.RANK_MAX, Math.max(0, Math.floor(+mon?.rank || 0)));
     }
@@ -622,11 +707,19 @@
       if (!teamMons.length) errors.push('队伍为空');
       if (teamMons.length > C.TEAM_SIZE) errors.push(`队伍最多 ${C.TEAM_SIZE} 只`);
       const seen = new Set();
+      const seenOrigUids = new Set();
       let legends = 0;
       let megas = 0;
       for (let i = 0; i < teamMons.length; i++) {
         const m = teamMons[i];
         if (!DEX[m.id]) { errors.push(`未知宝可梦 ID: ${m.id}`); continue; }
+        const oUid = origUidOf(m);
+        if (oUid) {
+          if (seenOrigUids.has(oUid)) {
+            errors.push(`同一只宝可梦不可同时以超级与基础形态上场：${DEX[m.id].name}`);
+          }
+          seenOrigUids.add(oUid);
+        }
         if (isMegaMon(m)) {
           megas++;
           if (megas > 1) errors.push(`每支队伍最多携带 1 只超级宝可梦（当前 ${megas} 只）`);
@@ -1473,7 +1566,8 @@
       const maxLegends = elite ? C.ELITE.LEGENDS : C.TEAM_SIZE;
       const teamSize = Math.min(C.TEAM_SIZE, options.teamSize || C.TEAM_SIZE);
 
-      const validPool = poolMons.filter((m) => m && DEX[m.id]);
+      const expandedPool = options.allowMegaSwap === false ? poolMons : expandMegaSwapPool(poolMons);
+      const validPool = expandedPool.filter((m) => m && DEX[m.id]);
       const scoredAll = validPool.map((m) => scoreMonAgainstBoss(m, boss, { eliteTier, isNight, weather }));
 
       const candKey = (m) => (isMegaMon(m) ? (`m:${m.id}:${m.shiny ? 1 : 0}`) : speciesKey(m, elite));
@@ -1570,10 +1664,12 @@
       function canAdd(team, item) {
         if (team.length >= teamSize) return false;
         const k = speciesKey(item.mon, elite);
+        const oUid = origUidOf(item.mon);
         let legCount = item.isLegend ? 1 : 0;
         let megaCount = item.isMega ? 1 : 0;
         for (let i = 0; i < team.length; i++) {
           const t = team[i];
+          if (oUid && origUidOf(t.mon) === oUid) return false;
           if (speciesKey(t.mon, elite) === k) return false;
           if (apartConflict(t.mon.id, item.mon.id)) return false;
           if (t.isLegend) legCount++;
@@ -1726,6 +1822,27 @@
             for (const nm of plan.nonLegMegas.slice(0, 3)) {
               if (!plan.canAdd(withLg, nm)) continue;
               const next = evalFn([...withLg, nm]);
+              bestMap.set(next.sig, next);
+              if (next.obj > cur.obj + 1e-6) cur = next;
+            }
+          }
+        }
+      }
+      // 联合超级石互换：若队内同时存在普通 Mega(A) 与被拆石/可装石的 B，直接尝试互换「谁戴超级石」打破单换死锁
+      const curMegaIdx = cur.team.findIndex((x) => x.isMega && !x.isLegend);
+      if (curMegaIdx >= 0 && plan.candidates?.length) {
+        const curMega = cur.team[curMegaIdx];
+        const curMegaOrig = origUidOf(curMega.mon);
+        const demegaOfCur = plan.candidates.find((c) => !c.isMega && origUidOf(c.mon) === curMegaOrig);
+        if (demegaOfCur) {
+          for (let j = 0; j < cur.team.length; j++) {
+            if (j === curMegaIdx) continue;
+            const otherOrig = origUidOf(cur.team[j].mon);
+            const megaOfOther = plan.candidates.find((c) => c.isMega && origUidOf(c.mon) === otherOrig);
+            if (!megaOfOther) continue;
+            const core = cur.team.filter((_, idx) => idx !== curMegaIdx && idx !== j);
+            if (plan.canAdd(core, demegaOfCur) && plan.canAdd([...core, demegaOfCur], megaOfOther)) {
+              const next = evalFn([...core, demegaOfCur, megaOfOther]);
               bestMap.set(next.sig, next);
               if (next.obj > cur.obj + 1e-6) cur = next;
             }
@@ -2795,7 +2912,8 @@
       const teamSize = Math.min(C.TEAM_SIZE, options.teamSize || C.TEAM_SIZE);
       const maxLegends = C.ELITE.LEGENDS ?? 1;
 
-      const validPool = poolMons.filter((m) => m && DEX[m.id]);
+      const expandedPool = options.allowMegaSwap === false ? poolMons : expandMegaSwapPool(poolMons);
+      const validPool = expandedPool.filter((m) => m && DEX[m.id]);
       const scoredAll = validPool.map((m) => scoreMonAgainstLeague(m, league, { eliteTier, isNight }));
 
       // v0.6.0 精英联盟：按物种去重，且每队最多 1 只传说/幻之宝可梦、最多 1 只 Mega
@@ -2860,9 +2978,11 @@
       function canAdd(team, item) {
         if (team.length >= teamSize) return false;
         const k = speciesKey(item.mon, true);
+        const oUid = origUidOf(item.mon);
         let legCount = item.isLegend ? 1 : 0;
         let megaCount = item.isMega ? 1 : 0;
         for (let i = 0; i < team.length; i++) {
+          if (oUid && origUidOf(team[i].mon) === oUid) return false;
           if (speciesKey(team[i].mon, true) === k) return false;
           if (apartConflict(team[i].mon.id, item.mon.id)) return false;
           if (team[i].isLegend) legCount++;
@@ -3574,6 +3694,8 @@
       shinyDexInfo,
       shinyBonusOf,
       isMegaMon,
+      origUidOf,
+      expandMegaSwapPool,
       rankOf,
       effectiveRank,
       statScale,

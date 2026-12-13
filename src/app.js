@@ -155,6 +155,8 @@
   function cloneMon(m, uidOverride) {
     return {
       uid: uidOverride || m.uid || ('m_' + Math.random().toString(36).slice(2, 9)),
+      _origUid: m._origUid || m.uid || undefined,
+      _megaSwap: m._megaSwap ? { ...m._megaSwap } : undefined,
       id: m.id,
       level: m.level ?? 100,
       _origLevel: m._origLevel,
@@ -164,6 +166,38 @@
       ban: Array.isArray(m.ban) && m.ban.length ? [...m.ban] : null,
       _source: m._source || 'manual',
     };
+  }
+
+  function megaSwapBadgeHtml(m) {
+    const sw = m?._megaSwap;
+    if (!sw) return '';
+    const fromName = DEX[sw.fromId]?.name || sw.fromId;
+    const toName = DEX[sw.toId]?.name || sw.toId;
+    if (sw.kind === 'demega') {
+      return `<span class="tag gem-tag" style="background:rgba(255,168,76,0.18);border-color:rgba(255,168,76,0.45);color:#ffd29d;" title="需将「${esc(fromName)}」拆下超级石变为「${esc(toName)}」（可随时免费拆装）">🔧拆石</span>`;
+    }
+    if (sw.kind === 'equip') {
+      return `<span class="tag gem-tag" style="background:rgba(105,219,255,0.18);border-color:rgba(105,219,255,0.45);color:#9ce7ff;" title="需给「${esc(fromName)}」戴上闲置超级石变为「${esc(toName)}」">💎戴石</span>`;
+    }
+    if (sw.kind === 'swap') {
+      return `<span class="tag gem-tag" style="background:rgba(192,132,252,0.18);border-color:rgba(192,132,252,0.45);color:#e2c6ff;" title="需将「${esc(fromName)}」更换超级石变为「${esc(toName)}」">🔄换石</span>`;
+    }
+    return '';
+  }
+
+  function megaSwapBannerHtml(mons) {
+    const swaps = (mons || []).filter((m) => m?._megaSwap);
+    if (!swaps.length) return '';
+    const parts = swaps.map((m) => {
+      const sw = m._megaSwap;
+      const fromName = DEX[sw.fromId]?.name || sw.fromId;
+      const toName = DEX[sw.toId]?.name || sw.toId;
+      const star = m.shiny ? '★' : '';
+      if (sw.kind === 'demega') return `<b>${esc(fromName)}${star}</b> 拆下超级石 → <b>${esc(toName)}${star}</b>`;
+      if (sw.kind === 'equip') return `<b>${esc(fromName)}${star}</b> 戴上闲置超级石 → <b>${esc(toName)}${star}</b>`;
+      return `<b>${esc(fromName)}${star}</b> 更换超级石 → <b>${esc(toName)}${star}</b>`;
+    });
+    return `<div style="margin-top:6px;padding:5px 8px;border-radius:6px;background:rgba(255,168,76,0.09);border:1px solid rgba(255,168,76,0.28);font-size:11.5px;color:#ffe2be;">🔧 <b>超级石调整</b>：${parts.join('；')}（游戏内可免费自由拆装）</div>`;
   }
 
   function applyLvPolicy(m) {
@@ -593,11 +627,13 @@
               <span class="tag rank">R${engine.rankOf(m)}</span>
               ${m.shiny ? '<span class="tag shiny">★闪</span>' : ''}
               ${spec.legend ? '<span class="tag legend">神兽</span>' : ''}
+              ${megaSwapBadgeHtml(m)}
               ${m.ban?.length ? `<span class="tag ban">禁${m.ban.length}招</span>` : ''}
             </div>
             <div class="slot-meta" style="margin-top:5px;">
               <div>味：${esc(engine.tasteSummary(m.taste))}</div>
               <div>${esc(subLine)}</div>
+              ${m._megaSwap ? `<div style="color:#ffd29d;">${m._megaSwap.kind === 'demega' ? '🔧拆石' : m._megaSwap.kind === 'equip' ? '💎戴石' : '🔄换石'}：${esc(DEX[m._megaSwap.fromId]?.name || '')} → ${esc(spec.name)}</div>` : ''}
             </div>
           </div>
           <button class="slot-edit-btn" data-edit="${i}">调整练度 / 味道 / 禁招</button>
@@ -938,7 +974,7 @@
     if (!state.lastAuto) {
       body.innerHTML = `
         <div class="empty-hint">
-          点击「⚡ 自动搜索高胜率阵容」，算法会自动遵守对应规则（精英神兽与精英联盟均限 1 神兽 + 1 Mega、禁止重复物种），从你的盒子或全图鉴里搜出 Top 3 最高胜率阵容，并自动检测可禁用的干扰变化技。
+          点击「⚡ 自动搜索高胜率阵容」，算法会自动遵守对应规则（精英神兽与精英联盟均限 1 神兽 + 1 Mega、禁止重复物种），自动考虑超级石自由拆装/换石组合，从你的盒子或全图鉴里搜出 Top 3 最高胜率阵容，并自动检测可禁用的干扰变化技。
         </div>`;
       return;
     }
@@ -977,11 +1013,12 @@
               <div class="rec-mons">
                 ${r.mons.map((m) => `
                   <span class="rec-mon-chip">
-                    <b>${esc(DEX[m.id]?.name)}</b>
+                    ${megaSwapBadgeHtml(m)}<b>${esc(DEX[m.id]?.name)}</b>
                     <span class="muted">Lv.${m.level} R${engine.rankOf(m)}${m.shiny ? '★' : ''}</span>
                   </span>
                 `).join('')}
               </div>
+              ${megaSwapBannerHtml(r.mons)}
               ${banHtml}
             </div>
           `;
@@ -1226,7 +1263,7 @@
               ? `<span class="tag ${item.bestTier > 0 ? 'shiny' : 'rank'}">${tierLabel(item.bestTier)}</span>${claimBadges.length ? ' ' + claimBadges.join(' ') : ''}`
               : `<span class="tag ban">未过 ${tierLabel(item.testedTier)}</span>`;
             const monsHtml = (item.mons || []).map((m) =>
-              `<span class="rec-mon-chip" style="padding:2px 6px;font-size:11px;"><b>${esc(DEX[m.id]?.name)}</b><span class="muted">R${engine.rankOf(m)}${m.shiny ? '★' : ''}</span></span>`
+              `<span class="rec-mon-chip" style="padding:2px 6px;font-size:11px;">${megaSwapBadgeHtml(m)}<b>${esc(DEX[m.id]?.name)}</b><span class="muted">R${engine.rankOf(m)}${m.shiny ? '★' : ''}</span></span>`
             ).join('');
             const gemInfoHtml = item.kind === 'league'
               ? (() => {
@@ -1472,6 +1509,7 @@
             <span class="tag">${esc(lvBadgeText(m))}</span>
             ${rk ? `<span class="tag rank">R${rk}</span>` : ''}
             ${m.shiny ? '<span class="tag shiny">★闪</span>' : ''}
+            ${megaSwapBadgeHtml(m)}
             ${tasteTxt !== '无味' ? `<span class="tag">${esc(tasteTxt)}</span>` : ''}
             ${m.ban?.length ? `<span class="tag ban">禁${m.ban.length}招</span>` : ''}
           </div>
@@ -1784,7 +1822,7 @@
     const megaBadge = d?.mega ? '<span class="tag gem-tag">M</span>' : '';
     return `
       <span class="rec-mon-chip">
-        ${megaBadge}<b>${esc(d?.name || m.id)}</b>
+        ${megaBadge}${megaSwapBadgeHtml(m)}<b>${esc(d?.name || m.id)}</b>
         ${d ? d.types.map(typeChipHtml).join('') : ''}
         <span class="muted">${esc(lvBadgeText(m))} R${engine.rankOf(m)}${m.shiny ? '★' : ''}${extraText ? ' · ' + esc(extraText) : ''}</span>
       </span>
@@ -1889,6 +1927,7 @@
           maxStartFloor: state.farmUgMaxStart,
           runs: 6,
           activeThemes,
+          saveRaw: state.save?.raw || null,
           isCancelled: () => state.farmCancelled,
           onProgress: (pct, text) => {
             $('#farm-progress-fill').style.width = pct + '%';
@@ -1968,6 +2007,7 @@
                       <div class="kv"><span>有效倍率(含×1.2) / 金币</span><b>×${l.bonus.toFixed(2)} · ${(l.money / 1000).toFixed(1)}k₽</b></div>
                     </div>
                     <div class="rec-mons">${t.mons.map((m) => monChipHtml(m)).join('')}</div>
+                    ${megaSwapBannerHtml(t.mons)}
                     <div style="margin-top:8px;text-align:right;">
                       <button class="btn ghost xs" data-apply-ug-custom="${idx}">🧪 套用到自定义细测</button>
                     </div>
@@ -2134,6 +2174,7 @@
       if (state.farmMode === 'candy') {
         const res = modes.recommendCandyTeam(pool, state.farmCandyType, {
           runs: state.farmCandyType === 'all' ? 2 : 8,
+          saveRaw: state.save?.raw || null,
         });
         state.lastFarmCandyMons = res.mons;
         const ms = Math.round(performance.now() - t0);
@@ -2155,6 +2196,7 @@
               <div class="kpi-card"><small>总预估经验 XP</small><b>${(st.avgXp / 1e6).toFixed(1)} M</b></div>
             </div>
             <div class="rec-mons">${res.mons.map((m) => monChipHtml(m)).join('')}</div>
+            ${megaSwapBannerHtml(res.mons)}
           </div>
           <div class="panel">
             <div class="panel-hd"><h2>单宠糖果工厂适配榜（Top 18）</h2></div>
@@ -2186,6 +2228,7 @@
           bossId: state.farmBlocBoss,
           taste: state.farmBlocTaste,
           runs: state.farmBlocBoss === 'all' ? 2 : 12,
+          saveRaw: state.save?.raw || null,
         });
         const ms = Math.round(performance.now() - t0);
         const st = res.stats;
@@ -2196,7 +2239,7 @@
           const mObj = res.mons.find((x) => x.uid === pm.uid);
           return `
             <tr>
-              <td>#${idx + 1} <b>${esc(DEX[pm.id]?.name)}</b> <span class="muted">R${mObj ? engine.rankOf(mObj) : 0}${mObj?.shiny ? '★' : ''}</span></td>
+              <td>#${idx + 1} ${megaSwapBadgeHtml(mObj)}<b>${esc(DEX[pm.id]?.name)}</b> <span class="muted">R${mObj ? engine.rankOf(mObj) : 0}${mObj?.shiny ? '★' : ''}</span></td>
               <td>${DEX[pm.id].types.map(typeChipHtml).join(' ')}</td>
               <td>
                 <div>${Math.round(pm.avgDealt).toLocaleString()} <span class="muted">(${share.toFixed(1)}%)</span></div>
@@ -2219,7 +2262,8 @@
               <div class="kpi-card blue"><small>彩虹方块（mystery）</small><b>${st.avgRb.toFixed(2)} 个</b></div>
               <div class="kpi-card"><small>150 秒场均总伤害</small><b>${Math.round(st.avgDmg).toLocaleString()}</b></div>
             </div>
-            <table class="meter-table">
+            ${megaSwapBannerHtml(res.mons)}
+            <table class="meter-table" style="margin-top:8px;">
               <thead><tr><th>10 宠出场顺位</th><th>属性</th><th>150 秒场均输出</th><th>阵亡率</th></tr></thead>
               <tbody>${rows}</tbody>
             </table>

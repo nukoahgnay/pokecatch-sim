@@ -52,6 +52,15 @@
 
     /* ---------------- 通用辅助 ---------------- */
 
+    function origUidOf(mon) {
+      return engine.origUidOf ? engine.origUidOf(mon) : (mon?._origUid || mon?.uid || '');
+    }
+
+    function expandPool(poolMons, options = {}) {
+      if (options.allowMegaSwap === false || !engine.expandMegaSwapPool) return poolMons;
+      return engine.expandMegaSwapPool(poolMons, options.saveRaw || null);
+    }
+
     function apartConflict(idA, idB) {
       for (const [leader, group] of C.TEAM_APART || []) {
         if ((idA === leader && group.includes(idB)) || (idB === leader && group.includes(idA))) return true;
@@ -383,12 +392,14 @@
       const bossId = options.bossId || 'all';
       const taste = options.taste || 'all';
       const evalRuns = options.runs || (bossId === 'all' ? 2 : 12);
+      const expanded = expandPool(poolMons, options);
 
       const dedup = new Map();
-      for (const m of poolMons) {
+      for (const m of expanded) {
         if (!m || !DEX[m.id]) continue;
         const sc = scoreMonForBlocBoss(m, bossId, taste);
-        const k = eventTeamKey(m);
+        // 保留不同 Mega 候选以便组合「A戴石 + B拆石」或「A拆石 + B戴石」，单队仍严格限 1 只 Mega
+        const k = DEX[m.id]?.mega ? `mega:${m.id}:${m.shiny ? 1 : 0}` : eventTeamKey(m);
         const prev = dedup.get(k);
         if (!prev || sc > prev.score) dedup.set(k, { mon: m, score: sc });
       }
@@ -398,7 +409,9 @@
       const canAdd = (team, m) => {
         if (team.length >= BB.TEAM) return false;
         const k = eventTeamKey(m);
+        const ou = origUidOf(m);
         for (const t of team) {
+          if (ou && origUidOf(t) === ou) return false;
           if (eventTeamKey(t) === k || apartConflict(t.id, m.id)) return false;
         }
         return true;
@@ -410,9 +423,45 @@
         if (team.length >= BB.TEAM) break;
       }
 
+      // 若队中同时包含「戴石 Mega A」和「拆石成员 B」，尝试互换超级石（A拆石 + B戴石）择优
+      const byOrigId = new Map();
+      for (const item of ranked) {
+        const ou = origUidOf(item.mon);
+        if (!ou) continue;
+        if (!byOrigId.has(ou)) byOrigId.set(ou, []);
+        byOrigId.get(ou).push(item.mon);
+      }
+
+      const tryMegaFlip = (curTeam, curEv, runs) => {
+        const megaIdx = curTeam.findIndex((m) => DEX[m.id]?.mega);
+        if (megaIdx < 0) return { team: curTeam, ev: curEv };
+        const curMega = curTeam[megaIdx];
+        const altNonMega = (byOrigId.get(origUidOf(curMega)) || []).find((x) => !DEX[x.id]?.mega);
+        if (!altNonMega) return { team: curTeam, ev: curEv };
+        let bestT = curTeam, bestE = curEv;
+        for (let i = 0; i < curTeam.length; i++) {
+          if (i === megaIdx) continue;
+          const altMega = (byOrigId.get(origUidOf(curTeam[i])) || []).find((x) => DEX[x.id]?.mega);
+          if (!altMega) continue;
+          const rest = curTeam.filter((_, idx) => idx !== megaIdx && idx !== i);
+          if (!canAdd(rest, altNonMega)) continue;
+          const withBase = [...rest, altNonMega];
+          if (!canAdd(withBase, altMega)) continue;
+          const next = [...withBase, altMega];
+          const ev = evaluateBlocBossTeam(next, { bossId, taste, runs });
+          if (ev.rewardValue > bestE.rewardValue + 1e-6 || (Math.abs(ev.rewardValue - bestE.rewardValue) < 1e-6 && ev.avgDmg > bestE.avgDmg)) {
+            bestT = next;
+            bestE = ev;
+          }
+        }
+        return { team: bestT, ev: bestE };
+      };
+
       // 针对单一 Boss 时，用真实 1:1 模拟器做一轮局部换人精修（前 20 候选替换后 4 槽）
       if (bossId !== 'all' && ranked.length > team.length) {
         let curEval = evaluateBlocBossTeam(team, { bossId, taste, runs: 5 });
+        const flipped = tryMegaFlip(team, curEval, 5);
+        if (flipped.team !== team) { team.splice(0, team.length, ...flipped.team); curEval = flipped.ev; }
         const swapPool = ranked.slice(0, Math.min(20, ranked.length)).map((x) => x.mon);
         for (let slot = team.length - 1; slot >= Math.max(0, team.length - 5); slot--) {
           const base = team.filter((_, idx) => idx !== slot);
@@ -429,7 +478,16 @@
       }
 
       const finalStats = evaluateBlocBossTeam(team, { bossId, taste, runs: evalRuns });
-      return { mons: team, stats: finalStats, ranked: ranked.slice(0, 18) };
+      const rankedUnique = [];
+      const seenRankedOrig = new Set();
+      for (const item of ranked) {
+        const ou = origUidOf(item.mon);
+        if (ou && seenRankedOrig.has(ou)) continue;
+        if (ou) seenRankedOrig.add(ou);
+        rankedUnique.push(item);
+        if (rankedUnique.length >= 18) break;
+      }
+      return { mons: team, stats: finalStats, ranked: rankedUnique };
     }
 
     /* ======================================================================
@@ -1101,40 +1159,57 @@
       const startFloor = options.startFloor || 1;
       const numTeams = options.numTeams || 3;
       const evalRuns = options.runs || 8;
-      const scored = poolMons
+      const expanded = expandPool(poolMons, options);
+      const scored = expanded
         .filter((m) => m && DEX[m.id])
         .map((m) => ({ mon: m, score: scoreMonForUnderground(m, themeKey) }))
         .sort((a, b) => b.score - a.score);
+
+      const ugConflict = (arr, cand) => {
+        const ou = origUidOf(cand);
+        const cMega = !!DEX[cand.id]?.mega;
+        for (let i = 0; i < arr.length; i++) {
+          const p = arr[i];
+          if (ou && origUidOf(p) === ou) return true;
+          if (p.uid === cand.uid) return true;
+          if (cMega && DEX[p.id]?.mega) return true;
+          if (apartConflict(p.id, cand.id)) return true;
+        }
+        return false;
+      };
 
       const usedUids = new Set();
       const teams = [];
 
       for (let t = 0; t < numTeams; t++) {
-        const avail = scored.filter((x) => !usedUids.has(x.mon.uid));
+        const avail = scored.filter((x) => !usedUids.has(origUidOf(x.mon)));
         if (avail.length < U.TEAM) break;
 
         // 从高分候选中挑 3 只属性互补的组合（优先避免 3 只同一弱点）
         const picked = [avail[0].mon];
-        const cands = avail.slice(1, 18);
+        const cands = avail.slice(1, 24);
         while (picked.length < U.TEAM && cands.length) {
-          let bestIdx = 0, bestVal = -Infinity;
+          let bestIdx = -1, bestVal = -Infinity;
           for (let i = 0; i < cands.length; i++) {
             const c = cands[i];
+            if (ugConflict(picked, c.mon)) continue;
             const dupType = picked.some((p) => DEX[p.id].types[0] === DEX[c.mon.id].types[0]);
             const v = c.score * (dupType ? 0.92 : 1.0);
             if (v > bestVal) { bestVal = v; bestIdx = i; }
           }
+          if (bestIdx < 0) break;
           picked.push(cands.splice(bestIdx, 1)[0].mon);
         }
+        if (picked.length < U.TEAM) break;
 
         // 第 1 队用真实模拟器精修一次换人
         if (t === 0 && avail.length > U.TEAM) {
           let curEv = evaluateUndergroundTeam(picked, themeKey, { startFloor, runs: 5, seed: 6001 });
-          const swapPool = avail.slice(0, 12).map((x) => x.mon);
+          const swapPool = avail.slice(0, 16).map((x) => x.mon);
           for (let slot = 0; slot < picked.length; slot++) {
             const base = picked.filter((_, idx) => idx !== slot);
             for (const cand of swapPool) {
-              if (base.some((x) => x.uid === cand.uid)) continue;
+              if (ugConflict(base, cand)) continue;
               const next = [...base, cand];
               const ev = evaluateUndergroundTeam(next, themeKey, { startFloor, runs: 5, seed: 6001 });
               if (ev.avgFloor > curEv.avgFloor + 0.5) {
@@ -1146,10 +1221,19 @@
         }
 
         const stats = evaluateUndergroundTeam(picked, themeKey, { startFloor, runs: evalRuns, seed: 7001 + t * 31 });
-        for (const m of picked) usedUids.add(m.uid);
+        for (const m of picked) usedUids.add(origUidOf(m));
         teams.push({ mons: picked, stats });
       }
-      return { teams, ranked: scored.slice(0, 18) };
+      const rankedUnique = [];
+      const seenOrig = new Set();
+      for (const item of scored) {
+        const ou = origUidOf(item.mon);
+        if (ou && seenOrig.has(ou)) continue;
+        if (ou) seenOrig.add(ou);
+        rankedUnique.push(item);
+        if (rankedUnique.length >= 18) break;
+      }
+      return { teams, ranked: rankedUnique };
     }
 
     // 每日 8~12 队全局最优规划：
@@ -1174,8 +1258,9 @@
       await yieldTick();
       if (isCancelled()) return null;
 
-      const validMons = poolMons.filter((m) => m && DEX[m.id]);
-      const isTemplatePool = validMons.length > 0 && validMons.every((m) => m._source === 'tpl');
+      const rawValidMons = poolMons.filter((m) => m && DEX[m.id]);
+      const isTemplatePool = rawValidMons.length > 0 && rawValidMons.every((m) => m._source === 'tpl');
+      const validMons = expandPool(rawValidMons, options).filter((m) => m && DEX[m.id]);
       const targetThemes = isMultiTerrain ? allThemes : [themeByKey[themeKey] || allThemes[0]];
 
       // 预构建各目标地形的 2× 守卫模板与野怪样本（用于 3 宠 autoSwitch 守卫覆盖矩阵，避免重复建对象）
@@ -1285,8 +1370,10 @@
       const sameTeamConflict = (teamArr, candMon) => {
         const cSingle = DEX[candMon.id]?.single;
         const cMega = !!DEX[candMon.id]?.mega;
+        const cOrig = origUidOf(candMon);
         for (let i = 0; i < teamArr.length; i++) {
           const p = teamArr[i];
+          if (cOrig && origUidOf(p) === cOrig) return true;
           if (p.uid === candMon.uid) return true;
           if (cMega && DEX[p.id]?.mega) return true;
           if (apartConflict(p.id, candMon.id)) return true;
@@ -1301,7 +1388,7 @@
         const slot = schedule[t];
         const tk = slot.themeKey;
         const thObj = themeByKey[tk] || allThemes[0];
-        const avail = entries.filter((e) => !usedUids.has(e.mon.uid));
+        const avail = entries.filter((e) => !usedUids.has(origUidOf(e.mon)));
         if (avail.length < U.TEAM) break;
 
         onProgress(
@@ -1482,7 +1569,7 @@
             });
 
         const role = finalStats.avgFloor >= 200 ? 'spearhead' : finalStats.avgFloor >= 120 ? 'core' : 'filler';
-        for (const m of picked) usedUids.add(m.uid);
+        for (const m of picked) usedUids.add(origUidOf(m));
         teams.push({
           mons: picked,
           stats: finalStats,
@@ -1510,10 +1597,15 @@
         return acc;
       }, { cleared: 0, g0: 0, g1: 0, g2: 0, g3: 0, g4: 0, geoVal: 0, shards: 0, money: 0, starf: 0, plate: 0, estMin: 0, spearhead: 0, core: 0, filler: 0 });
 
-      const rankedTop = [...entries]
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 18)
-        .map((e) => ({ mon: e.mon, score: e.score, bestTheme: e.bestTheme, bestThemeName: themeByKey[e.bestTheme]?.name || e.bestTheme }));
+      const rankedTop = [];
+      const seenTopOrig = new Set();
+      for (const e of [...entries].sort((a, b) => b.score - a.score)) {
+        const ou = origUidOf(e.mon);
+        if (ou && seenTopOrig.has(ou)) continue;
+        if (ou) seenTopOrig.add(ou);
+        rankedTop.push({ mon: e.mon, score: e.score, bestTheme: e.bestTheme, bestThemeName: themeByKey[e.bestTheme]?.name || e.bestTheme });
+        if (rankedTop.length >= 18) break;
+      }
 
       onProgress(100, `已完成 ${teams.length} 支每日远征队规划`);
       return { teams, totals, ranked: rankedTop, maxStartFloor, isMultiTerrain };
@@ -1640,11 +1732,12 @@
 
     function recommendCandyTeam(poolMons, typeKey, options = {}) {
       const evalRuns = options.runs || (typeKey === 'all' ? 2 : 6);
+      const expanded = expandPool(poolMons, options);
       const dedup = new Map();
-      for (const m of poolMons) {
+      for (const m of expanded) {
         if (!m || !DEX[m.id]) continue;
         const sc = scoreMonForCandy(m, typeKey);
-        const k = eventTeamKey(m);
+        const k = DEX[m.id]?.mega ? `mega:${m.id}:${m.shiny ? 1 : 0}` : eventTeamKey(m);
         const prev = dedup.get(k);
         if (!prev || sc > prev.score) dedup.set(k, { mon: m, score: sc });
       }
@@ -1654,7 +1747,9 @@
       const canAdd = (team, m) => {
         if (team.length >= CR.TEAM) return false;
         const k = eventTeamKey(m);
+        const ou = origUidOf(m);
         for (const t of team) {
+          if (ou && origUidOf(t) === ou) return false;
           if (eventTeamKey(t) === k || apartConflict(t.id, m.id)) return false;
         }
         return true;
@@ -1668,7 +1763,36 @@
 
       if (typeKey !== 'all' && ranked.length > team.length) {
         let curEv = evaluateCandyTeam(team, typeKey, { runs: 4, seed: 8501 });
-        const swapPool = ranked.slice(0, Math.min(14, ranked.length)).map((x) => x.mon);
+        // 尝试队内戴石 Mega 与拆石成员互换超级石
+        const byOrig = new Map();
+        for (const item of ranked) {
+          const ou = origUidOf(item.mon);
+          if (!ou) continue;
+          if (!byOrig.has(ou)) byOrig.set(ou, []);
+          byOrig.get(ou).push(item.mon);
+        }
+        const megaIdx = team.findIndex((m) => DEX[m.id]?.mega);
+        if (megaIdx >= 0) {
+          const altBase = (byOrig.get(origUidOf(team[megaIdx])) || []).find((x) => !DEX[x.id]?.mega);
+          if (altBase) {
+            for (let i = 0; i < team.length; i++) {
+              if (i === megaIdx) continue;
+              const altMega = (byOrig.get(origUidOf(team[i])) || []).find((x) => DEX[x.id]?.mega);
+              if (!altMega) continue;
+              const rest = team.filter((_, idx) => idx !== megaIdx && idx !== i);
+              if (!canAdd(rest, altBase)) continue;
+              const withBase = [...rest, altBase];
+              if (!canAdd(withBase, altMega)) continue;
+              const next = [...withBase, altMega];
+              const ev = evaluateCandyTeam(next, typeKey, { runs: 4, seed: 8501 });
+              if (ev.rewardScore > curEv.rewardScore + 0.5) {
+                team.splice(0, team.length, ...next);
+                curEv = ev;
+              }
+            }
+          }
+        }
+        const swapPool = ranked.slice(0, Math.min(18, ranked.length)).map((x) => x.mon);
         for (let slot = team.length - 1; slot >= Math.max(0, team.length - 3); slot--) {
           const base = team.filter((_, idx) => idx !== slot);
           for (const cand of swapPool) {
@@ -1684,7 +1808,16 @@
       }
 
       const stats = evaluateCandyTeam(team, typeKey, { runs: evalRuns, seed: 8801 });
-      return { mons: team, stats, ranked: ranked.slice(0, 18) };
+      const rankedUnique = [];
+      const seenOrig = new Set();
+      for (const item of ranked) {
+        const ou = origUidOf(item.mon);
+        if (ou && seenOrig.has(ou)) continue;
+        if (ou) seenOrig.add(ou);
+        rankedUnique.push(item);
+        if (rankedUnique.length >= 18) break;
+      }
+      return { mons: team, stats, ranked: rankedUnique };
     }
 
     /* ======================================================================

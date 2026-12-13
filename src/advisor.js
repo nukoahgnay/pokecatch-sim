@@ -30,6 +30,8 @@
     function cloneMon(m) {
       return {
         uid: m.uid,
+        ...(m._origUid ? { _origUid: m._origUid } : {}),
+        ...(m._megaSwap ? { _megaSwap: { ...m._megaSwap } } : {}),
         id: m.id,
         level: m.level,
         shiny: !!m.shiny,
@@ -501,14 +503,17 @@
             const v = engine.validateTeam(candTeam, options.eliteTier ?? 5, goal === 'elite-league' ? 'league' : 'boss');
             if (!v.ok) continue;
           } else {
-            // 地下/糖果/方块首领：最多 1 只 Mega，避免同物种重复
+            // 地下/糖果/方块首领：最多 1 只 Mega，避免同物种与同物理个体重复
             let megas = 0;
             const seenSp = new Set();
+            const seenOrig = new Set();
             let valid = true;
             for (const cm of candTeam) {
+              const oUid = engine.origUidOf ? engine.origUidOf(cm) : cm.uid;
               if (DEX[cm.id]?.mega) megas++;
-              if (megas > 1 || seenSp.has(cm.id)) { valid = false; break; }
+              if (megas > 1 || seenSp.has(cm.id) || (oUid && seenOrig.has(oUid))) { valid = false; break; }
               seenSp.add(cm.id);
+              if (oUid) seenOrig.add(oUid);
             }
             if (!valid) continue;
           }
