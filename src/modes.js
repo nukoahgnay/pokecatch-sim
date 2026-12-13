@@ -1815,16 +1815,18 @@
       };
     }
 
-    // 与游戏 a.Tower.be() + q() + ce() 完全一致：按 6 维属性总和降序，按 single || id 去重，
-    // 且 v0.6.0 多形态阿尔宙斯合并为 1 格 + 1 条血，保留全部已拥有石板形态用于每层自动切换
+    // 与游戏 a.Tower.me() + ie() + pe() 完全一致：
+    // 注意：实机 Tower 克隆塔宠时重写 uid="t:"+uid，导致 isMine() 为 false，闪光固定按 SHINY_STAT_BONUS(+10%) 计算；
+    // 按 6 维属性总和降序，按 single || id 去重，多形态阿尔宙斯合并为 1 格 + 1 条血并保留全部已拥有石板形态
     function prepareTowerRoster(poolMons) {
+      const towerShinyBonus = C.SHINY_STAT_BONUS || 0.1;
       const list = [];
       const arceusForms = new Set();
       for (const m of poolMons || []) {
         if (!m || !DEX[m.id]) continue;
         if (DEX[m.id].single === 493 || m.id === 493) arceusForms.add(m.id);
         const lv = Math.min(m.level ?? 100, TW.LEVEL_MAX);
-        const norm = lv === m.level ? m : { ...m, level: lv };
+        const norm = { ...m, level: lv, _shinyBonus: m.shiny ? towerShinyBonus : 0 };
         const st = engine.statsOf(norm, null);
         const statTotal = st.hp + st.atk + st.def + st.spa + st.spd + st.spe;
         list.push({ mon: norm, statTotal });
@@ -1845,40 +1847,392 @@
       return deduped;
     }
 
-    function switchArceusFormsForFloor(activeAllies, enemies) {
-      if (!enemies.length) return;
-      for (let i = 0; i < activeAllies.length; i++) {
-        const ally = activeAllies[i];
-        const forms = ally._arceusForms;
-        if (!forms || forms.length <= 1) continue;
-        const evalForm = (fid) => {
-          const cand = fid === ally.id ? ally : createPersistentAlly({ ...ally._srcMon, id: fid });
-          let sum = 0;
-          for (let e = 0; e < enemies.length; e++) {
-            const foe = enemies[e];
-            const aDps = bestSingleDps(cand, foe);
-            const eDps = bestSingleDps(foe, cand) * (C.ENEMY_DAMAGE.trainer ?? 0.9);
-            const aHtk = aDps > 0 ? Math.max(1, foe.maxHp / aDps) : 999;
-            const eHtk = eDps > 0 ? Math.max(1, cand.maxHp / eDps) : 999;
-            sum += Math.min(10, eHtk / aHtk);
-          }
-          return sum / enemies.length + (fid === ally.id ? 0.05 : 0);
-        };
-        let bestId = ally.id;
-        let bestVal = evalForm(ally.id);
-        for (let f = 0; f < forms.length; f++) {
-          const fid = forms[f];
-          if (fid === ally.id || !DEX[fid]) continue;
-          const v = evalForm(fid);
-          if (v > bestVal) { bestVal = v; bestId = fid; }
+    // 1:1 复刻对战塔单层战斗（动态 6 宠窗口全箱补位 + 30% 2v2 双打 + 实时阿尔宙斯切板 + autoSwitch + 多段攻击）
+    function fightTowerFloor(allies, minLv, enemies, rng) {
+      const cn = C.ENEMY_DAMAGE.trainer ?? 0.9;
+      const moveChance = ST.moveChance ?? 0.3;
+      const resStep = ST.resist?.STEP ?? 0.6;
+      const resFloor = ST.resist?.FLOOR ?? 0.25;
+      const doubleChance = C.DOUBLE_CHANCE ?? CR?.DOUBLE_CHANCE ?? 0.3;
+      const slots = (enemies.length >= 2 && rng() < doubleChance) ? 2 : 1;
+
+      const stStat = (m, k) => {
+        const fx = ST.fx.STAT[m.status];
+        return fx && fx[0] === k ? fx[1] : 1;
+      };
+      const canGetSt = (def, st) => {
+        const imm = ST.immune[st] || [];
+        return st === 'confusion' ? !def.confused : (!def.status && !imm.some((t) => def.types.includes(t)));
+      };
+      const bestMv = (att, def, ignoreSt = false) => {
+        const aAtk = att.st.atk * (ignoreSt ? 1 : stStat(att, 'atk'));
+        const aSpa = att.st.spa * (ignoreSt ? 1 : stStat(att, 'spa'));
+        const dDef = Math.max(1, def.st.def * (ignoreSt ? 1 : stStat(def, 'def')));
+        const dSpd = Math.max(1, def.st.spd * (ignoreSt ? 1 : stStat(def, 'spd')));
+        const lvTerm = 2 * att.level / 5 + 2;
+        let best = null, bestSc = 0;
+        for (let i = 0; i < att.dmg.length; i++) {
+          const d = att.dmg[i];
+          const eff = engine.typeEff(d.type, def.types);
+          if (eff === 0) continue;
+          const sc = (lvTerm * d.power * (d.isPhys ? aAtk / dDef : aSpa / dSpd) / 50 + 2) * (d.acc / 100) * d.stab * eff;
+          if (sc > bestSc) { bestSc = sc; best = d; }
         }
-        if (bestId !== ally.id) {
-          const next = createPersistentAlly({ ...ally._srcMon, id: bestId });
-          ally.id = bestId;
-          ally.types = next.types;
-          ally.st = next.st;
-          ally.dmg = next.dmg;
-          ally.sts = next.sts;
+        return best || { key: 'struggle', type: 'normal', isPhys: true, power: 50, acc: 100, stab: 1, typeless: true };
+      };
+      const calcDmg = (att, def, mv, roll, crit, ignoreSt = false, powerOverride = null) => {
+        const off = mv.isPhys ? att.st.atk * (ignoreSt ? 1 : stStat(att, 'atk')) : att.st.spa * (ignoreSt ? 1 : stStat(att, 'spa'));
+        const defv = Math.max(1, mv.isPhys ? def.st.def * (ignoreSt ? 1 : stStat(def, 'def')) : def.st.spd * (ignoreSt ? 1 : stStat(def, 'spd')));
+        const eff = mv.typeless ? 1 : engine.typeEff(mv.type, def.types);
+        if (eff === 0) return 0;
+        const pw = powerOverride != null ? powerOverride : mv.power;
+        const base = (2 * att.level / 5 + 2) * pw * off / defv / 50 + 2;
+        const lvGap = C.LEVEL_GAP ** (att.level - def.level);
+        return Math.max(1, Math.floor(base * (mv.typeless ? 1 : mv.stab) * eff * lvGap * (crit ? C.CRIT_MULT : 1) * roll));
+      };
+      const rollHitPowers = (mv) => {
+        if (mv.typeless) return null;
+        const mh = C.MULTI_HIT?.[mv.key];
+        if (mh == null) return null;
+        const base = MOVES[mv.key]?.power || 0;
+        if (Array.isArray(mh)) return mh;
+        if (mh === '2-5') {
+          let hits = 2;
+          let r = rng();
+          for (let i = 0; i < C.MULTI_HIT_ODDS.length && (r -= C.MULTI_HIT_ODDS[i]) > 0; i++) hits = i + 3;
+          return Array(hits).fill(base);
+        }
+        return Array(mh).fill(base);
+      };
+      const pickKoMove = (att, def, isAlly) => {
+        let best = null;
+        for (let i = 0; i < att.dmg.length; i++) {
+          const d = att.dmg[i];
+          const minPw = C.MULTI_HIT?.[d.key] === '2-5' ? 2 * (MOVES[d.key]?.power || 0) : d.power;
+          let dmg = calcDmg(att, def, d, 0.85, false, false, minPw);
+          if (!isAlly && dmg > 0) dmg = Math.max(1, Math.round(dmg * cn));
+          if (dmg >= def.hp) {
+            if (!best || d.acc > best.acc || (d.acc === best.acc && d.power > best.power)) best = d;
+          }
+        }
+        return best;
+      };
+      const pickStatusMv = (att, def) => {
+        let picked = null;
+        for (let i = 0; i < att.sts.length; i++) {
+          const s = att.sts[i];
+          if (canGetSt(def, s.status) && engine.typeEff(s.type, def.types, true) !== 0) picked = s;
+        }
+        return picked;
+      };
+
+      const matchupCache = new Map();
+      const matchupScore = (ally, foe) => {
+        const ck = `${ally.uid}|${ally.id}|${foe._idx}`;
+        const hit = matchupCache.get(ck);
+        if (hit !== undefined) return hit;
+        const aMv = bestMv(ally, foe, true);
+        const eMv = bestMv(foe, ally, true);
+        const aDmg = calcDmg(ally, foe, aMv, 0.925, false, true) * (aMv.acc / 100);
+        const eDmg = calcDmg(foe, ally, eMv, 0.925, false, true) * (eMv.acc / 100);
+        const aHtk = aDmg > 0 ? Math.max(1, foe.maxHp / aDmg) : 1000;
+        const eHtk = eDmg > 0 ? Math.max(1, ally.maxHp / eDmg) : 1000;
+        const val = Math.log2(eHtk / aHtk);
+        matchupCache.set(ck, val);
+        return val;
+      };
+
+      const switchArceusInWindow = (windowAllies, onFieldFoes) => {
+        if (!onFieldFoes.length) return;
+        for (let i = 0; i < windowAllies.length; i++) {
+          const ally = windowAllies[i];
+          const forms = ally._arceusForms;
+          if (!forms || forms.length <= 1) continue;
+          const evalForm = (fid) => {
+            const cand = fid === ally.id ? ally : createPersistentAlly({ ...ally._srcMon, id: fid });
+            let sum = 0;
+            for (let e = 0; e < onFieldFoes.length; e++) {
+              const foe = onFieldFoes[e];
+              const aMv = bestMv(cand, foe, true);
+              const eMv = bestMv(foe, cand, true);
+              const aDmg = calcDmg(cand, foe, aMv, 0.925, false, true) * (aMv.acc / 100);
+              const eDmg = calcDmg(foe, cand, eMv, 0.925, false, true) * (eMv.acc / 100);
+              const aHtk = aDmg > 0 ? Math.max(1, foe.maxHp / aDmg) : 1000;
+              const eHtk = eDmg > 0 ? Math.max(1, cand.maxHp / eDmg) : 1000;
+              sum += Math.log2(eHtk / aHtk);
+            }
+            return sum / onFieldFoes.length + (fid === ally.id ? 0.05 : 0);
+          };
+          let bestId = ally.id;
+          let bestVal = evalForm(ally.id);
+          for (let f = 0; f < forms.length; f++) {
+            const fid = forms[f];
+            if (fid === ally.id || !DEX[fid]) continue;
+            const v = evalForm(fid);
+            if (v > bestVal) { bestVal = v; bestId = fid; }
+          }
+          if (bestId !== ally.id) {
+            const next = createPersistentAlly({ ...ally._srcMon, id: bestId });
+            ally.id = bestId;
+            ally.types = next.types;
+            ally.st = next.st;
+            ally.dmg = next.dmg;
+            ally.sts = next.sts;
+          }
+        }
+      };
+
+      // 动态获取当前仍在场且满足等级的前 6 只合格宝可梦（1:1 复刻 a.Tower.team()）
+      const getWindow = () => {
+        const w = [];
+        for (let i = 0; i < allies.length && w.length < C.TEAM_SIZE; i++) {
+          const a = allies[i];
+          if (a.hp > 0 && a.level >= minLv) w.push(a);
+        }
+        return w;
+      };
+
+      for (let i = 0; i < enemies.length; i++) enemies[i]._idx = i;
+
+      const activeAllies = [];
+      const activeFoes = [];
+      let queue = [];
+      const participated = new Set();
+
+      const fillSlots = (arr, desired, maxSlots, isAllySide) => {
+        let changed = false;
+        for (let s = 0; s < maxSlots; s++) {
+          const cur = arr[s];
+          if (cur && cur.hp > 0 && desired.includes(cur)) continue;
+          const next = desired.find((x) => !arr.includes(x)) || null;
+          if (next || cur) {
+            if (isAllySide && cur) cur.confused = 0;
+            arr[s] = next;
+            changed = true;
+          }
+        }
+        while (arr.length && !arr[arr.length - 1]) arr.pop();
+        return changed;
+      };
+
+      const sendIn = () => {
+        const aliveFoes = enemies.filter((e) => e.hp > 0);
+        const wantFoes = aliveFoes.slice(0, slots);
+        const win = getWindow();
+        if (!win.length || !wantFoes.length) {
+          activeAllies.length = 0;
+          activeFoes.length = 0;
+          return;
+        }
+        switchArceusInWindow(win, wantFoes);
+        const rankedWin = win.map((a, idx) => {
+          let sum = 0;
+          for (let e = 0; e < wantFoes.length; e++) sum += matchupScore(a, wantFoes[e]);
+          return { a, idx, sc: sum / wantFoes.length + (activeAllies.includes(a) ? 0.1 : 0) };
+        }).sort((x, y) => (y.sc - x.sc) || (x.idx - y.idx));
+        const wantAllies = rankedWin.slice(0, slots).map((x) => x.a);
+        const c1 = fillSlots(activeAllies, wantAllies, slots, true);
+        const c2 = fillSlots(activeFoes, wantFoes, slots, false);
+        for (const a of activeAllies) if (a) participated.add(a);
+        if (c1 || c2) {
+          queue = queue.filter((q) => (q.isAlly ? activeAllies.includes(q.mon) : activeFoes.includes(q.mon)));
+        }
+      };
+
+      const buildQueue = () => {
+        const list = [];
+        for (let i = 0; i < activeAllies.length; i++) {
+          const a = activeAllies[i];
+          if (a && a.hp > 0) list.push({ isAlly: true, mon: a, spe: a.st.spe * (a.status === 'paralysis' ? 0.25 : 1) });
+        }
+        for (let i = 0; i < activeFoes.length; i++) {
+          const f = activeFoes[i];
+          if (f && f.hp > 0) list.push({ isAlly: false, mon: f, spe: f.st.spe * (f.status === 'paralysis' ? 0.25 : 1) });
+        }
+        list.sort((x, y) => (y.spe - x.spe) || (rng() - 0.5));
+        queue = list;
+      };
+
+      const pickAllyTarget = (att, foes) => {
+        if (foes.length === 1) return foes[0];
+        let best = foes[0], bestSc = -1;
+        for (let i = 0; i < foes.length; i++) {
+          const f = foes[i];
+          const mv = bestMv(att, f, false);
+          const eff = mv.typeless ? 1 : engine.typeEff(mv.type, f.types);
+          const sc = Math.max(0, mv.power) * eff / Math.max(1, f.hp) * (0.95 + rng() * 0.1);
+          if (sc > bestSc) { bestSc = sc; best = f; }
+        }
+        return best;
+      };
+
+      const missPity = new WeakSet();
+      const srCount = new WeakMap();
+      const resistMult = (def, st) => {
+        if (!RESIST_ON.has(st)) return 1;
+        const c = srCount.get(def) || 0;
+        return Math.max(resFloor, resStep ** c);
+      };
+      const applySt = (def, st) => {
+        if (st === 'confusion') {
+          def.confused = 2 + Math.floor(rng() * 4);
+        } else {
+          def.status = st;
+          def.bit = 0;
+          if (st === 'sleep') def.sleep = 1 + Math.floor(rng() * 3);
+          if (RESIST_ON.has(st)) srCount.set(def, (srCount.get(def) || 0) + 1);
+        }
+      };
+
+      sendIn();
+      if (!activeAllies.length) return { won: false, participated };
+      buildQueue();
+
+      let turn = 0;
+      let calm = 0;
+
+      while (true) {
+        if (!enemies.some((e) => e.hp > 0)) return { won: true, participated };
+        if (!getWindow().length) return { won: false, participated };
+
+        if (!queue.length) {
+          turn++;
+          if (++calm > C.STALL_ROUNDS || turn > C.MAX_ROUNDS) {
+            const w = getWindow();
+            const aRatio = w.reduce((s, m) => s + m.hp, 0) / Math.max(1, w.reduce((s, m) => s + m.maxHp, 0));
+            const eRatio = enemies.reduce((s, m) => s + m.hp, 0) / Math.max(1, enemies.reduce((s, m) => s + m.maxHp, 0));
+            return { won: aRatio > eRatio, participated };
+          }
+          sendIn();
+          if (!activeAllies.length || !activeFoes.length) {
+            return { won: !enemies.some((e) => e.hp > 0), participated };
+          }
+          buildQueue();
+        }
+
+        const actor = queue.shift();
+        if (!actor) continue;
+        const { isAlly, mon: att } = actor;
+        if (att.hp <= 0 || !(isAlly ? activeAllies.includes(att) : activeFoes.includes(att))) continue;
+
+        const targets = (isAlly ? activeFoes : activeAllies).filter((x) => x && x.hp > 0);
+        if (!targets.length) { sendIn(); continue; }
+
+        // Pre-turn status
+        let skip = false;
+        if (att.status === 'sleep') {
+          if (att.sleep > 0) { att.sleep--; skip = true; }
+          else att.status = null;
+        } else if (att.status === 'freeze') {
+          if (rng() >= ST.thaw) skip = true;
+          else att.status = null;
+        } else if (att.status === 'paralysis') {
+          att.bit++;
+          if (rng() < ST.fullPara) skip = true;
+        }
+        if (!skip && att.confused > 0) {
+          if (--att.confused <= 0) att.confused = 0;
+          else if (rng() < ST.confSelfHit) {
+            const selfD = Math.max(1, Math.floor((2 * att.level / 5 + 2) * 40 * att.st.atk / att.st.def / 50 + 2));
+            att.hp = Math.max(0, att.hp - selfD);
+            calm = 0;
+            skip = true;
+          }
+        }
+
+        let targetDied = false;
+        if (!skip && att.hp > 0) {
+          const def = isAlly ? pickAllyTarget(att, targets) : targets[Math.floor(rng() * targets.length)];
+          const koMv = pickKoMove(att, def, isAlly);
+          const stMv = !koMv ? pickStatusMv(att, def) : null;
+          let didStatusMove = false;
+          if (stMv) {
+            const fallbackMv = bestMv(att, def, false);
+            if (rng() < moveChance || fallbackMv.typeless) {
+              didStatusMove = true;
+              if (engine.typeEff(stMv.type, def.types, true) !== 0 &&
+                  rng() * 100 < stMv.chance * resistMult(def, stMv.status)) {
+                applySt(def, stMv.status);
+                calm = 0;
+              }
+            }
+          }
+
+          if (!didStatusMove) {
+            const mv = koMv || bestMv(att, def, false);
+            let miss = false;
+            if (missPity.has(att)) missPity.delete(att);
+            else if (rng() * 100 > mv.acc) { missPity.add(att); miss = true; }
+
+            if (!miss) {
+              const hpws = rollHitPowers(mv);
+              const prevDefHp = def.hp;
+              let dmg = 0;
+              if (hpws) {
+                let rem = def.hp;
+                for (let h = 0; h < hpws.length && rem > 0; h++) {
+                  const cr = rng() < C.CRIT_CHANCE;
+                  let d = calcDmg(att, def, mv, 0.85 + rng() * 0.15, cr, false, hpws[h]);
+                  if (!isAlly && d > 0) d = Math.max(1, Math.round(d * cn));
+                  dmg += d;
+                  rem -= d;
+                }
+              } else {
+                const crit = rng() < C.CRIT_CHANCE;
+                dmg = calcDmg(att, def, mv, 0.85 + rng() * 0.15, crit, false);
+                if (!isAlly && dmg > 0) dmg = Math.max(1, Math.round(dmg * cn));
+              }
+              if (dmg > 0) {
+                def.hp = Math.max(0, def.hp - dmg);
+                calm = 0;
+                const drainRate = C.DRAIN?.[mv.key];
+                if (drainRate && att.hp > 0) {
+                  const dealt = Math.min(dmg, prevDefHp);
+                  if (dealt > 0) {
+                    const heal = Math.min(att.maxHp - att.hp, Math.max(1, Math.ceil(att.maxHp * drainRate)));
+                    if (heal > 0) att.hp += heal;
+                  }
+                }
+                if (def.hp <= 0) {
+                  targetDied = true;
+                } else {
+                  if (def.status === 'freeze' && mv.type === 'fire') def.status = null;
+                  if (ST.moves[mv.key]) {
+                    const row = ST.moves[mv.key];
+                    const st = row[0] === 'tri' ? ['burn', 'paralysis', 'freeze'][Math.floor(rng() * 3)] : row[0];
+                    if (canGetSt(def, st) && rng() * 100 < Math.min(row[1], capOfKey(mv.key)) * resistMult(def, st)) {
+                      applySt(def, st);
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        if (!enemies.some((e) => e.hp > 0)) return { won: true, participated };
+        if (!getWindow().length) return { won: false, participated };
+
+        // Post-turn status
+        let attDied = att.hp <= 0;
+        if (!attDied) {
+          if (att.status === 'paralysis' && att.bit >= ST.fx.PARA_TURNS) {
+            att.status = null; att.bit = 0;
+          } else if (att.status === 'burn' || att.status === 'poison') {
+            const dot = Math.max(1, Math.floor(att.maxHp / 8));
+            att.hp = Math.max(0, att.hp - dot);
+            calm = 0;
+            att.bit++;
+            if (att.hp <= 0) attDied = true;
+            else if (att.bit >= ST.fx.DOT_TURNS) { att.status = null; att.bit = 0; }
+          }
+        }
+
+        if (!enemies.some((e) => e.hp > 0)) return { won: true, participated };
+        if (!getWindow().length) return { won: false, participated };
+
+        if (targetDied || attDied) {
+          sendIn();
         }
       }
     }
@@ -1910,12 +2264,13 @@
 
       for (let fl = 1; fl <= maxFloor; fl++) {
         const minLv = towerLevelOf(fl) - TW.MARGIN;
-        const active = [];
-        for (let i = 0; i < allies.length && active.length < C.TEAM_SIZE; i++) {
-          const a = allies[i];
-          if (a.hp > 0 && a.level >= minLv) active.push(a);
+        // 清理每层开战前混乱状态，并检查是否还有任何合格存活宝可梦
+        let hasAny = false;
+        for (let i = 0; i < allies.length; i++) {
+          allies[i].confused = 0;
+          if (!hasAny && allies[i].hp > 0 && allies[i].level >= minLv) hasAny = true;
         }
-        if (!active.length) {
+        if (!hasAny) {
           const sp = towerFloorSpec(fl, weekKey);
           failFloor = fl; failTheme = sp.theme; failBoss = sp.isBoss; failEnemies = sp.enemies.map((e) => e.id);
           break;
@@ -1923,14 +2278,18 @@
 
         const spec = towerFloorSpec(fl, weekKey);
         const enemies = spec.enemies.map((e) => createTrainerEnemy(e.id, e.level, e.rank, e.statMult));
-        switchArceusFormsForFloor(active, enemies);
-        const preHp = active.map((a) => a.hp);
-        const won = fightTrainerBattle(active, enemies, rng);
+        const preHpMap = new Map();
+        for (let i = 0; i < allies.length; i++) {
+          if (allies[i].hp > 0) preHpMap.set(allies[i], allies[i].hp);
+        }
 
-        for (let i = 0; i < active.length; i++) {
-          if (active[i].hp <= 0 && preHp[i] > 0) active[i]._koFloor = fl;
-          else if (won && active[i].hp < preHp[i]) active[i]._floorsWon++;
-          else if (won && i === 0) active[i]._floorsWon += 0.5;
+        const { won, participated } = fightTowerFloor(allies, minLv, enemies, rng);
+
+        for (const a of participated) {
+          const prevHp = preHpMap.get(a) || 0;
+          if (a.hp <= 0 && prevHp > 0) a._koFloor = fl;
+          else if (won && a.hp < prevHp) a._floorsWon++;
+          else if (won) a._floorsWon += 0.5;
         }
 
         if (!won) {

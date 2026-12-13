@@ -1922,7 +1922,7 @@
         const excludeBanner = applyExclude
           ? `<div style="margin-top:4px;font-size:12px;color:var(--ok);">🛡️ 已按存档（巴黎日 ${esc(ugStatus.todayParis)}）自动排除 <b>${excludedCount}</b> 只占用精灵（今日已用 ${exclUsed} · 在途 ${exclFlight} · 糖果工厂 ${exclCandy}），从剩余 <b>${ugPool.length}</b> 只可用精灵中排出 ${res.teams.length} 队${isRemainMode ? `（对应今日剩余 ${ugStatus.remainingRuns}/${ugStatus.dailyMax} 次）` : ''}</div>`
           : '';
-        const poolLabel = state.autoPoolMode === 'dex-max' ? '全图鉴满配（R5+满味+非神兽闪）'
+        const poolLabel = state.autoPoolMode === 'dex-max' ? '全图鉴满配（R5+满味+全员闪光含神兽）'
           : state.autoPoolMode === 'dex-r5' ? '全图鉴 R5'
           : state.autoPoolMode === 'box' ? '我的存档盒子' : state.autoPoolMode;
 
@@ -2033,7 +2033,7 @@
         state.lastFarmTowerRoster = res.rosterPreview || [];
         const ms = Math.round(performance.now() - t0);
         const modeLbl = res.weekMode === 'multi-week' ? '多周随机泛用均值' : `本周实塔（${res.weekKey}）`;
-        const poolLabel = state.autoPoolMode === 'dex-max' ? '全图鉴满配（R5+满味+非神兽闪）'
+        const poolLabel = state.autoPoolMode === 'dex-max' ? '全图鉴满配（R5+满味+全员闪光含神兽）'
           : state.autoPoolMode === 'dex-r5' ? '全图鉴 R5'
           : state.autoPoolMode === 'box' ? '我的存档盒子' : state.autoPoolMode;
         const failHtml = res.topFailBands.length
