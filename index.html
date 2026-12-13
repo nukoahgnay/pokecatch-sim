@@ -8765,6 +8765,81 @@ window.PC_GAME_DATA = {"meta":{"build":"1d1d6b15fa","syncedAt":"2026-12-13T17:01
     };
   }
 
+  const MEGA_BY_BASE = Object.create(null);
+  const MEGA_BY_MEGA = Object.create(null);
+  for (const g of (DATA.megaGems || [])) {
+    if (!DEX[g.mega] || !DEX[g.base]) continue;
+    MEGA_BY_MEGA[g.mega] = g;
+    if (!MEGA_BY_BASE[g.base]) MEGA_BY_BASE[g.base] = [];
+    MEGA_BY_BASE[g.base].push(g);
+  }
+
+  function megaFamilyOf(id) {
+    const baseId = MEGA_BY_MEGA[id]?.base ?? (MEGA_BY_BASE[id] ? id : null);
+    if (!baseId || !MEGA_BY_BASE[baseId]?.length) return null;
+    return { baseId, gems: MEGA_BY_BASE[baseId] };
+  }
+
+  function megaStoneBagState(gemKey, shiny) {
+    const bag = state.save?.raw?.mega;
+    if (!bag || !gemKey) return null;
+    const entry = (shiny ? bag.s : bag.g)?.[gemKey];
+    if (!Array.isArray(entry)) return { ready: 0, used: 0 };
+    return { ready: entry[0] || 0, used: entry[1] || 0 };
+  }
+
+  function applyMegaFormChange(mon, newId) {
+    const targetId = Number(newId);
+    if (!mon || !DEX[targetId] || mon.id === targetId) return;
+    const origUid = engine.origUidOf(mon);
+    const boxMon = origUid ? state.box.find((x) => x.uid === origUid) : null;
+    const origId = boxMon ? boxMon.id : (mon._megaSwap?.fromId || mon.id);
+    mon.id = targetId;
+    if (origId === targetId) {
+      delete mon._megaSwap;
+    } else if (!DEX[targetId]?.mega && DEX[origId]?.mega) {
+      mon._megaSwap = { kind: 'demega', fromId: origId, toId: targetId, gemKey: MEGA_BY_MEGA[origId]?.key || '' };
+    } else if (DEX[targetId]?.mega && !DEX[origId]?.mega) {
+      mon._megaSwap = { kind: 'equip', fromId: origId, toId: targetId, gemKey: MEGA_BY_MEGA[targetId]?.key || '' };
+    } else {
+      mon._megaSwap = { kind: 'swap', fromId: origId, toId: targetId, gemKey: MEGA_BY_MEGA[targetId]?.key || '' };
+    }
+  }
+
+  function slotMegaButtonsHtml(m, slotIdx, attrName = 'data-mega-to', compact = false) {
+    const fam = megaFamilyOf(m.id);
+    if (!fam) return '';
+    const isMega = !!DEX[m.id]?.mega;
+    const cls = compact ? 'btn ghost xs' : 'slot-edit-btn';
+    const shortSuffix = (megaId) => {
+      const nm = DEX[megaId]?.name || '';
+      const tail = nm.match(/[XY]$/);
+      return tail ? tail[0] : '';
+    };
+    const btns = [];
+    if (!isMega) {
+      for (const g of fam.gems) {
+        const suf = shortSuffix(g.mega);
+        const label = compact
+          ? (suf ? `💎超级${suf}` : '💎超级')
+          : (suf ? `💎 切换超级 ${suf}` : '💎 切换为超级形态');
+        const bag = megaStoneBagState(g.key, !!m.shiny);
+        const bagTip = bag ? (bag.ready > 0 ? '（背包有闲置超级石）' : bag.used > 0 ? '（同款超级石已在其他宠身上）' : '（模拟预演，背包暂未持有对应超级石）') : '';
+        btns.push(`<button class="${cls}" style="${compact ? '' : 'flex:1;margin-top:0;'}background:rgba(105,219,255,0.12);border-color:rgba(105,219,255,0.38);color:#9ce7ff;" ${attrName}="${slotIdx}:${g.mega}" title="直接切换为「${esc(DEX[g.mega]?.name || '')}」${bagTip}">${label}</button>`);
+      }
+    } else {
+      btns.push(`<button class="${cls}" style="${compact ? '' : 'flex:1;margin-top:0;'}background:rgba(255,168,76,0.13);border-color:rgba(255,168,76,0.42);color:#ffd29d;" ${attrName}="${slotIdx}:${fam.baseId}" title="拆下超级石，变为普通形态「${esc(DEX[fam.baseId]?.name || '')}」">${compact ? '🔧拆石' : '🔧 拆下超级石'}</button>`);
+      for (const g of fam.gems) {
+        if (g.mega === m.id) continue;
+        const suf = shortSuffix(g.mega);
+        btns.push(`<button class="${cls}" style="${compact ? '' : 'margin-top:0;'}background:rgba(192,132,252,0.13);border-color:rgba(192,132,252,0.42);color:#e2c6ff;" ${attrName}="${slotIdx}:${g.mega}" title="更换超级石变为「${esc(DEX[g.mega]?.name || '')}」">${compact ? `🔄${suf || '换'}` : `🔄 换 ${suf || '另一形态'}`}</button>`);
+      }
+    }
+    return compact
+      ? btns.join('')
+      : `<div style="display:flex;gap:4px;margin-top:6px;">${btns.join('')}</div>`;
+  }
+
   function megaSwapBadgeHtml(m) {
     const sw = m?._megaSwap;
     if (!sw) return '';
@@ -9233,7 +9308,10 @@ window.PC_GAME_DATA = {"meta":{"build":"1d1d6b15fa","syncedAt":"2026-12-13T17:01
               ${m._megaSwap ? `<div style="color:#ffd29d;">${m._megaSwap.kind === 'demega' ? '🔧拆石' : m._megaSwap.kind === 'equip' ? '💎戴石' : '🔄换石'}：${esc(DEX[m._megaSwap.fromId]?.name || '')} → ${esc(spec.name)}</div>` : ''}
             </div>
           </div>
-          <button class="slot-edit-btn" data-edit="${i}">调整练度 / 味道 / 禁招</button>
+          <div>
+            ${slotMegaButtonsHtml(m, i, 'data-mega-to', false)}
+            <button class="slot-edit-btn" style="margin-top:5px;" data-edit="${i}">调整练度 / 味道 / 禁招</button>
+          </div>
         </div>
       `);
     }
@@ -9242,6 +9320,19 @@ window.PC_GAME_DATA = {"meta":{"build":"1d1d6b15fa","syncedAt":"2026-12-13T17:01
     $('#team-slots').querySelectorAll('[data-rm]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.team.splice(Number(btn.dataset.rm), 1);
+        state.lastSim = null;
+        renderTeamSlots();
+        renderTargetDetail();
+        renderPicker();
+        renderSimResult();
+      });
+    });
+    $('#team-slots').querySelectorAll('[data-mega-to]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [idxStr, idStr] = btn.dataset.megaTo.split(':');
+        const m = state.team[Number(idxStr)];
+        if (!m) return;
+        applyMegaFormChange(m, Number(idStr));
         state.lastSim = null;
         renderTeamSlots();
         renderTargetDetail();
@@ -10098,6 +10189,7 @@ window.PC_GAME_DATA = {"meta":{"build":"1d1d6b15fa","syncedAt":"2026-12-13T17:01
               <div style="display:flex;gap:3px;margin-top:3px;">${d ? d.types.map(typeChipHtml).join('') : ''}</div>
             </div>
             <div class="slot-actions">
+              ${slotMegaButtonsHtml(m, i, 'data-cmega-to', true)}
               <button class="btn ghost xs" data-cedit="${i}">编辑</button>
               <button class="btn ghost xs danger" data-crm="${i}">×</button>
             </div>
@@ -10114,6 +10206,17 @@ window.PC_GAME_DATA = {"meta":{"build":"1d1d6b15fa","syncedAt":"2026-12-13T17:01
       `);
     }
     el.innerHTML = html.join('');
+    el.querySelectorAll('[data-cmega-to]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [idxStr, idStr] = btn.dataset.cmegaTo.split(':');
+        const m = team[Number(idxStr)];
+        if (!m) return;
+        applyMegaFormChange(m, Number(idStr));
+        state.lastCustomResult = null;
+        renderCustomSlots();
+        renderCustomResult();
+      });
+    });
     el.querySelectorAll('[data-cedit]').forEach((btn) => {
       btn.addEventListener('click', () => openEditModal(Number(btn.dataset.cedit), editTarget));
     });
@@ -11261,13 +11364,13 @@ window.PC_GAME_DATA = {"meta":{"build":"1d1d6b15fa","syncedAt":"2026-12-13T17:01
       return a.d.id - b.d.id;
     });
 
-    const teamUids = new Set(state.team.map((x) => x.uid));
+    const teamUids = new Set(state.team.map((x) => engine.origUidOf(x)));
     const shown = decorated.slice(0, 120);
     const isLg = isLeagueMode();
 
     grid.innerHTML = shown.map(({ m, d, sc }) => {
       const scoreObj = sc || getCachedScore(m);
-      const inTeam = teamUids.has(m.uid);
+      const inTeam = teamUids.has(engine.origUidOf(m));
       const srcTag = m._source === 'pension' ? '<span class="tag">培育屋</span>' : m._source === 'under' ? '<span class="tag">地下</span>' : '';
       const footLeft = isLg
         ? `联盟均势 ${scoreObj.avgRatio.toFixed(2)}×`
@@ -11302,7 +11405,7 @@ window.PC_GAME_DATA = {"meta":{"build":"1d1d6b15fa","syncedAt":"2026-12-13T17:01
       card.addEventListener('click', () => {
         const uid = card.dataset.pickUid;
         const id = Number(card.dataset.pickId);
-        const existIdx = state.team.findIndex((x) => x.uid === uid);
+        const existIdx = state.team.findIndex((x) => engine.origUidOf(x) === uid);
         if (existIdx >= 0 && state.pickerTab === 'box') {
           state.team.splice(existIdx, 1);
         } else {
@@ -11501,9 +11604,29 @@ window.PC_GAME_DATA = {"meta":{"build":"1d1d6b15fa","syncedAt":"2026-12-13T17:01
     ].join('');
 
     const learnMoves = d.learnAll.filter(([lv]) => lv <= m.level);
+    const megaFam = megaFamilyOf(m.id);
+    const megaFieldHtml = megaFam ? (() => {
+      const opts = [
+        `<option value="${megaFam.baseId}" ${m.id === megaFam.baseId ? 'selected' : ''}>普通形态 · ${esc(DEX[megaFam.baseId]?.name || '')}${DEX[m.id]?.mega ? '（拆下超级石）' : ''}</option>`,
+        ...megaFam.gems.map((g) => {
+          const bag = megaStoneBagState(g.key, !!m.shiny);
+          let hint = '';
+          if (m.id === g.mega) hint = '（当前）';
+          else if (bag) hint = bag.ready > 0 ? '（背包有石）' : bag.used > 0 ? '（石在别宠身上）' : '（未持石·模拟预演）';
+          return `<option value="${g.mega}" ${m.id === g.mega ? 'selected' : ''}>超级形态 · ${esc(DEX[g.mega]?.name || '')}${hint}</option>`;
+        }),
+      ];
+      return `
+        <label class="field" style="grid-column:1/-1;">
+          <span>超级石 / 形态切换（免费拆装，保留等级/等阶/闪光/口味/禁招）</span>
+          <select id="ed-mega-form">${opts.join('')}</select>
+        </label>
+      `;
+    })() : '';
 
     $('#edit-body').innerHTML = `
       <div class="edit-grid">
+        ${megaFieldHtml}
         <label class="field">
           <span>等级（1～100）</span>
           <input type="number" id="ed-level" min="1" max="100" value="${m.level}" />
@@ -11516,7 +11639,7 @@ window.PC_GAME_DATA = {"meta":{"build":"1d1d6b15fa","syncedAt":"2026-12-13T17:01
         </label>
         <label class="chk" style="grid-column:1/-1;">
           <input type="checkbox" id="ed-shiny" ${m.shiny ? 'checked' : ''} />
-          <span>闪光宝可梦（全属性 +10%，普通模式不涨气场 Aura）</span>
+          <span>闪光宝可梦（按地区异色图鉴 +0%~+20% 全属性，普通模式不涨气场 Aura）</span>
         </label>
       </div>
 
@@ -11558,13 +11681,34 @@ window.PC_GAME_DATA = {"meta":{"build":"1d1d6b15fa","syncedAt":"2026-12-13T17:01
       </div>
     `;
 
-    $('#ed-ban-list').querySelectorAll('.move-ban-chip').forEach((chip) => {
-      chip.addEventListener('click', () => {
-        const k = chip.dataset.mv;
-        if (editBanSet.has(k)) { editBanSet.delete(k); chip.classList.remove('banned'); }
-        else { editBanSet.add(k); chip.classList.add('banned'); }
+    const bindBanChips = () => {
+      $('#ed-ban-list').querySelectorAll('.move-ban-chip').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          const k = chip.dataset.mv;
+          if (editBanSet.has(k)) { editBanSet.delete(k); chip.classList.remove('banned'); }
+          else { editBanSet.add(k); chip.classList.add('banned'); }
+        });
       });
-    });
+    };
+    bindBanChips();
+
+    if ($('#ed-mega-form')) {
+      $('#ed-mega-form').addEventListener('change', () => {
+        const nextId = Number($('#ed-mega-form').value);
+        const nd = DEX[nextId];
+        if (!nd) return;
+        $('#edit-title').textContent = `调整参数 · ${nd.name}`;
+        const lvVal = Math.max(1, Math.min(100, Math.round(Number($('#ed-level').value) || m.level)));
+        const nextMoves = nd.learnAll.filter(([lv]) => lv <= lvVal);
+        $('#ed-ban-list').innerHTML = nextMoves.map(([lv, key]) => {
+          const mv = MOVES[key];
+          const pw = engine.movePower(key);
+          const banned = editBanSet.has(key);
+          return `<span class="move-ban-chip ${banned ? 'banned' : ''}" data-mv="${key}">Lv.${lv} ${esc(mv?.name || key)} (${pw > 0 ? '威' + Math.round(pw) : '变化'})</span>`;
+        }).join('');
+        bindBanChips();
+      });
+    }
 
     $('#edit-modal').hidden = false;
   }
@@ -11581,6 +11725,9 @@ window.PC_GAME_DATA = {"meta":{"build":"1d1d6b15fa","syncedAt":"2026-12-13T17:01
           : state.team;
     const m = arr[state.editSlotIdx];
     if (!m) return;
+    if ($('#ed-mega-form')) {
+      applyMegaFormChange(m, Number($('#ed-mega-form').value));
+    }
     m.level = Math.max(1, Math.min(100, Math.round(Number($('#ed-level').value) || 100)));
     m.rank = Number($('#ed-rank').value) || 0;
     m.shiny = $('#ed-shiny').checked;
