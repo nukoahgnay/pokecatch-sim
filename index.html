@@ -1617,21 +1617,39 @@ textarea { width: 100%; resize: vertical; font-family: ui-monospace, Consolas, m
       </div>
       <div class="modal-bd">
         <div class="guide-box">
-          <b>✨ 最省事方法（推荐：2 秒搞定，以后刷新自动记忆不丢失）：</b>
-          <ol>
-            <li>
-              把下面这个蓝色按钮<b>直接拖到浏览器书签栏</b>（纯只读，平时不运行、零插件）：
-              <div style="margin:6px 0;">
-                <a class="btn primary small" id="bookmarklet-link" style="display:inline-block;text-decoration:none;" href="javascript:(()=>{const s=localStorage.getItem('gachamon-save-v1');if(!s){alert('请在 pokecatch-online.app 游戏页点击此书签');return;}navigator.clipboard.writeText(s).then(()=>alert('✅ 存档已复制！切回模拟器直接按 Ctrl+V 即可导入')).catch(()=>prompt('按 Ctrl+C 复制存档：',s));})()">📋 复制PC存档（拖我到书签栏）</a>
-                <button class="btn ghost xs" id="btn-copy-bookmarklet" style="margin-left:6px;">复制书签代码</button>
+          <details id="guide-mobile-details">
+            <summary style="cursor:pointer;font-weight:700;color:#9ce7ff;">📱 手机端导出存档（iOS Safari / Android 浏览器通用，直接下载 .json）</summary>
+            <div style="margin-top:6px;">
+              <div style="margin:6px 0;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <button class="btn primary small" id="btn-copy-mobile-bookmarklet" type="button">📱 复制手机端下载书签代码</button>
+                <a class="btn ghost xs" id="mobile-bookmarklet-link" style="display:none;" href="javascript:(()=>{const s=localStorage.getItem('gachamon-save-v1');if(!s){alert('请在 pokecatch-online.app 游戏页运行');return;}const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([s],{type:'application/json'}));a.download='pokecatch-save.json';a.click();})()">导出存档</a>
               </div>
-            </li>
-            <li>以后想更新数据时：在游戏页点一下书签栏里的 <b>「📋 复制PC存档」</b>；</li>
-            <li>切回本模拟器，直接按 <code>Ctrl+V</code>（或点顶部「📋 一键剪贴板导入」）即自动完成更新；<b>本页已开启本地自动记忆，刷新页面不会丢失存档</b>。</li>
-          </ol>
-          <details style="margin-top:6px;">
-            <summary class="muted small" style="cursor:pointer;">备用方法：F12 控制台手动复制</summary>
-            <div class="muted small" style="margin-top:4px;">在游戏页按 <code>F12</code> → Console 输入 <code>copy(localStorage.getItem('gachamon-save-v1'))</code> 回车，回到本页按 <code>Ctrl+V</code>。</div>
+              <ol>
+                <li>先点上方按钮复制代码，在手机浏览器<b>随便收藏一个网页</b>，编辑书签：名称改 <code>导出存档</code>，网址清空并粘贴刚才复制的代码后保存；</li>
+                <li>用手机浏览器打开 <code>pokecatch-online.app</code>（⚠️ iPhone 请用 <b>Safari 浏览器</b>打开，不要从桌面快捷方式进）；</li>
+                <li>停留在游戏页，点一下<b>地址栏</b>输入 <code>导出存档</code>，点下拉列表里<b>带星标 ⭐ 的书签</b>（勿从书签夹里直接点），即会下载 <code>pokecatch-save.json</code>；</li>
+                <li>切回本页点下方「选择存档文件」导入该文件即可，本页会自动本地记忆；或用电脑登录同一在线账号导出后发给手机粘贴。</li>
+              </ol>
+            </div>
+          </details>
+
+          <details id="guide-desktop-details" open style="margin-top:8px;padding-top:8px;border-top:1px dashed rgba(255,255,255,0.12);">
+            <summary style="cursor:pointer;font-weight:700;">💻 电脑端最省事方法（2 秒搞定，刷新自动记忆不丢失）</summary>
+            <ol style="margin-top:6px;">
+              <li>
+                把下面这个蓝色按钮<b>直接拖到浏览器书签栏</b>（纯只读，平时不运行、零插件）：
+                <div style="margin:6px 0;">
+                  <a class="btn primary small" id="bookmarklet-link" style="display:inline-block;text-decoration:none;" href="javascript:(()=>{const s=localStorage.getItem('gachamon-save-v1');if(!s){alert('请在 pokecatch-online.app 游戏页点击此书签');return;}navigator.clipboard.writeText(s).then(()=>alert('✅ 存档已复制！切回模拟器直接按 Ctrl+V 即可导入')).catch(()=>prompt('按 Ctrl+C 复制存档：',s));})()">📋 复制PC存档（拖我到书签栏）</a>
+                  <button class="btn ghost xs" id="btn-copy-bookmarklet" style="margin-left:6px;">复制书签代码</button>
+                </div>
+              </li>
+              <li>以后想更新数据时：在游戏页点一下书签栏里的 <b>「📋 复制PC存档」</b>；</li>
+              <li>切回本模拟器，直接按 <code>Ctrl+V</code>（或点顶部「📋 一键剪贴板导入」）即自动完成更新。</li>
+            </ol>
+            <details style="margin-top:6px;">
+              <summary class="muted small" style="cursor:pointer;">备用方法：F12 控制台手动复制</summary>
+              <div class="muted small" style="margin-top:4px;">在游戏页按 <code>F12</code> → Console 输入 <code>copy(localStorage.getItem('gachamon-save-v1'))</code> 回车，回到本页按 <code>Ctrl+V</code>。</div>
+            </details>
           </details>
         </div>
         <div class="file-drop" id="file-drop">
@@ -12445,13 +12463,45 @@ window.PC_GAME_DATA = {"meta":{"build":"1d1d6b15fa","syncedAt":"2026-12-13T17:01
       }
     });
 
+    const copyBookmarkletCode = (code, btnEl, okText) => {
+      if (!code) return;
+      const done = () => { if (btnEl) btnEl.textContent = okText; };
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(code).then(done).catch(() => {
+          try {
+            const ta = document.createElement('textarea');
+            ta.value = code;
+            ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none;';
+            document.body.appendChild(ta);
+            ta.select();
+            const ok = document.execCommand('copy');
+            ta.remove();
+            if (ok) done();
+            else prompt('请长按全选复制下面代码作为书签网址：', code);
+          } catch (_) {
+            prompt('请长按全选复制下面代码作为书签网址：', code);
+          }
+        });
+      } else {
+        prompt('请长按全选复制下面代码作为书签网址：', code);
+      }
+    };
+
     $('#btn-copy-bookmarklet')?.addEventListener('click', () => {
       const href = $('#bookmarklet-link')?.getAttribute('href') || '';
-      if (!href) return;
-      navigator.clipboard?.writeText(href)
-        .then(() => { $('#btn-copy-bookmarklet').textContent = '✅ 已复制！去书签栏新建粘贴为网址'; })
-        .catch(() => prompt('复制下面代码作为浏览器书签网址：', href));
+      copyBookmarkletCode(href, $('#btn-copy-bookmarklet'), '✅ 已复制！去书签栏新建粘贴为网址');
     });
+
+    $('#btn-copy-mobile-bookmarklet')?.addEventListener('click', () => {
+      const href = $('#mobile-bookmarklet-link')?.getAttribute('href') || '';
+      copyBookmarkletCode(href, $('#btn-copy-mobile-bookmarklet'), '✅ 已复制！去编辑书签粘贴为网址');
+    });
+
+    // 手机端打开导入教程时，默认展开手机教程、折叠电脑教程
+    if (window.innerWidth <= 768) {
+      if ($('#guide-mobile-details')) $('#guide-mobile-details').open = true;
+      if ($('#guide-desktop-details')) $('#guide-desktop-details').open = false;
+    }
 
     // 自动恢复上次记忆的存档（刷新页面不再丢失）
     const cachedSave = loadCachedSave();

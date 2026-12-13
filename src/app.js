@@ -3569,13 +3569,45 @@
       }
     });
 
+    const copyBookmarkletCode = (code, btnEl, okText) => {
+      if (!code) return;
+      const done = () => { if (btnEl) btnEl.textContent = okText; };
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(code).then(done).catch(() => {
+          try {
+            const ta = document.createElement('textarea');
+            ta.value = code;
+            ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none;';
+            document.body.appendChild(ta);
+            ta.select();
+            const ok = document.execCommand('copy');
+            ta.remove();
+            if (ok) done();
+            else prompt('请长按全选复制下面代码作为书签网址：', code);
+          } catch (_) {
+            prompt('请长按全选复制下面代码作为书签网址：', code);
+          }
+        });
+      } else {
+        prompt('请长按全选复制下面代码作为书签网址：', code);
+      }
+    };
+
     $('#btn-copy-bookmarklet')?.addEventListener('click', () => {
       const href = $('#bookmarklet-link')?.getAttribute('href') || '';
-      if (!href) return;
-      navigator.clipboard?.writeText(href)
-        .then(() => { $('#btn-copy-bookmarklet').textContent = '✅ 已复制！去书签栏新建粘贴为网址'; })
-        .catch(() => prompt('复制下面代码作为浏览器书签网址：', href));
+      copyBookmarkletCode(href, $('#btn-copy-bookmarklet'), '✅ 已复制！去书签栏新建粘贴为网址');
     });
+
+    $('#btn-copy-mobile-bookmarklet')?.addEventListener('click', () => {
+      const href = $('#mobile-bookmarklet-link')?.getAttribute('href') || '';
+      copyBookmarkletCode(href, $('#btn-copy-mobile-bookmarklet'), '✅ 已复制！去编辑书签粘贴为网址');
+    });
+
+    // 手机端打开导入教程时，默认展开手机教程、折叠电脑教程
+    if (window.innerWidth <= 768) {
+      if ($('#guide-mobile-details')) $('#guide-mobile-details').open = true;
+      if ($('#guide-desktop-details')) $('#guide-desktop-details').open = false;
+    }
 
     // 自动恢复上次记忆的存档（刷新页面不再丢失）
     const cachedSave = loadCachedSave();
