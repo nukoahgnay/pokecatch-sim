@@ -2,7 +2,8 @@
 <html lang="zh-Hans">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0c1018" />
   <title>Poké'Catch 1:1 战斗模拟器 &amp; 配队搜索器</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='29' fill='%23161b22' stroke='%23e6edf3' stroke-width='4'/%3E%3Cpath d='M3 32a29 29 0 0 1 58 0Z' fill='%23ef4444'/%3E%3Crect x='3' y='29' width='58' height='6' fill='%23161b22'/%3E%3Ccircle cx='32' cy='32' r='9' fill='%23f8fafc' stroke='%23161b22' stroke-width='4'/%3E%3C/svg%3E" />
   <style>
@@ -20,10 +21,10 @@
     </div>
 
     <nav class="nav-tabs" id="main-nav">
-      <button class="nav-tab active" data-view="sim">⚔️ 神兽/联盟模拟</button>
-      <button class="nav-tab" data-view="scan">📋 可通关总览</button>
-      <button class="nav-tab" data-view="farm">⛏️ 地下 / 工厂 / 首领 / 对战塔</button>
-      <button class="nav-tab" data-view="advise">🌱 推荐养成</button>
+      <button class="nav-tab active" data-view="sim"><span class="nav-full">⚔️ 神兽/联盟模拟</span><span class="nav-short"><i class="nav-ico">⚔️</i><span>模拟</span></span></button>
+      <button class="nav-tab" data-view="scan"><span class="nav-full">📋 可通关总览</span><span class="nav-short"><i class="nav-ico">📋</i><span>总览</span></span></button>
+      <button class="nav-tab" data-view="farm"><span class="nav-full">⛏️ 地下 / 工厂 / 首领 / 对战塔</span><span class="nav-short"><i class="nav-ico">⛏️</i><span>刷本</span></span></button>
+      <button class="nav-tab" data-view="advise"><span class="nav-full">🌱 推荐养成</span><span class="nav-short"><i class="nav-ico">🌱</i><span>养成</span></span></button>
     </nav>
 
     <div class="top-actions">
@@ -290,15 +291,15 @@
       </div>
 
       <div class="scan-controls-sub">
-        <label class="field" style="flex:0 0 240px;">
+        <label class="field scan-gem-field">
           <span>按需要的宝石属性筛选</span>
           <select id="scan-gem-filter"></select>
         </label>
-        <label class="chk" style="margin-top:16px;" title="按游戏 LegendZones.eliteShown / leagueOpen 规则，自动跳过未捕获神兽与未通关地区的精英联盟">
+        <label class="chk scan-sub-chk" title="按游戏 LegendZones.eliteShown / leagueOpen 规则，自动跳过未捕获神兽与未通关地区的精英联盟">
           <input type="checkbox" id="scan-only-unlocked" checked />
           <span>仅扫描存档已解锁的精英神兽 / 联盟（推荐）</span>
         </label>
-        <label class="chk" style="margin-top:16px;" title="按存档记录自动跳过已领完全部宝石/框且已捕获 ✦ 异色神兽的目标；若选了具体宝石属性则只扫该属性宝石未领完的目标">
+        <label class="chk scan-sub-chk" title="按存档记录自动跳过已领完全部宝石/框且已捕获 ✦ 异色神兽的目标；若选了具体宝石属性则只扫该属性宝石未领完的目标">
           <input type="checkbox" id="scan-only-unclaimed" checked />
           <span>💎✦ 仅扫描有未领奖励或未抓闪的目标</span>
         </label>
@@ -429,7 +430,7 @@
           <span>当日工厂主题属性</span>
           <select id="farm-candy-type"></select>
         </label>
-        <div class="muted small" style="grid-column: span 2; align-self: center;">
+        <div class="muted small farm-ctrl-note">
           说明：每 5 层全员满血并领经验糖果（56 层后数量按 ×1.21 指数递增），每 10 层额外给 5 颗神奇糖果（每日上限 25 颗，50 层拿满）。
         </div>
       </div>

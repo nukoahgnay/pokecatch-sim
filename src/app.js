@@ -308,6 +308,9 @@
     $('#main-nav').querySelectorAll('.nav-tab').forEach((b) => {
       b.classList.toggle('active', b.dataset.view === view);
     });
+    if (window.innerWidth <= 768) {
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    }
   }
 
   /* ---------------- 目标列表（神兽 + 精英联盟）与环境 ---------------- */
@@ -850,7 +853,7 @@
         </div>
       </div>
       ${leagueBreakdown}
-      <table class="meter-table">
+      <div class="table-scroll"><table class="meter-table">
         <thead>
           <tr>
             <th>宝可梦</th>
@@ -861,7 +864,7 @@
           </tr>
         </thead>
         <tbody>${rows}</tbody>
-      </table>
+      </table></div>
     `;
   }
 
@@ -2208,7 +2211,7 @@
               <div class="kv"><span>150F(2蛋) / 200F(3蛋) 达成率</span><b>${(res.reach150Rate * 100).toFixed(0)}% / ${(res.reach200Rate * 100).toFixed(0)}%</b></div>
               <div class="kv"><span>存档对战塔历史最高</span><b>${state.save?.raw?.tower?.top || state.save?.raw?.tower?.best?.floor || '—'} 层</b></div>
             </div>
-            <div class="dist-bars" style="grid-template-columns:repeat(5,minmax(0,1fr));">
+            <div class="dist-bars cols-5">
               ${res.buckets.map((b) => `
                 <div class="dist-col">
                   <span class="muted">${b.label}</span>
@@ -2366,10 +2369,10 @@
               <div class="kpi-card"><small>150 秒场均总伤害</small><b>${Math.round(st.avgDmg).toLocaleString()}</b></div>
             </div>
             ${megaSwapBannerHtml(res.mons)}
-            <table class="meter-table" style="margin-top:8px;">
+            <div class="table-scroll" style="margin-top:8px;"><table class="meter-table">
               <thead><tr><th>10 宠出场顺位</th><th>属性</th><th>150 秒场均输出</th><th>阵亡率</th></tr></thead>
               <tbody>${rows}</tbody>
-            </table>
+            </table></div>
           </div>
         `;
       }
@@ -3053,7 +3056,7 @@
           <span>讨厌属性（-20%）</span>
           <select id="ed-hate">${statOpts(hateStat, '无味（全属性 ×1）')}</select>
         </label>
-        <div></div>
+        <div class="edit-spacer"></div>
         <label class="field">
           <span>主提升属性</span>
           <select id="ed-up1-stat">${statOpts(up1Stat, '不提升')}</select>

@@ -2,7 +2,8 @@
 <html lang="zh-Hans">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0c1018" />
   <title>Poké'Catch 1:1 战斗模拟器 &amp; 配队搜索器</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='29' fill='%23161b22' stroke='%23e6edf3' stroke-width='4'/%3E%3Cpath d='M3 32a29 29 0 0 1 58 0Z' fill='%23ef4444'/%3E%3Crect x='3' y='29' width='58' height='6' fill='%23161b22'/%3E%3Ccircle cx='32' cy='32' r='9' fill='%23f8fafc' stroke='%23161b22' stroke-width='4'/%3E%3C/svg%3E" />
   <style>
@@ -32,7 +33,11 @@ html, body {
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   font-size: 13.5px;
   line-height: 1.45;
+  overflow-x: clip;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
 }
+button, a, select, input, summary { touch-action: manipulation; }
 
 /* Header */
 .topbar {
@@ -65,6 +70,13 @@ html, body {
 }
 .nav-tab:hover { color: #fff; }
 .nav-tab.active { background: var(--primary); color: #fff; }
+.nav-short { display: none; }
+.nav-full { display: inline; }
+.table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.scan-gem-field { flex: 0 0 240px; }
+.scan-sub-chk { margin-top: 16px; }
+.farm-ctrl-note { grid-column: span 2; align-self: center; }
+.dist-bars.cols-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 
 .kind-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-bottom: 8px; }
 .kind-btn {
@@ -728,6 +740,273 @@ textarea { width: 100%; resize: vertical; font-family: ui-monospace, Consolas, m
   text-decoration: line-through;
 }
 
+/* ==================== 移动端响应式优化（手机 / 窄屏平板） ==================== */
+@media (max-width: 900px) {
+  .farm-ctrl-note { grid-column: auto; }
+}
+
+@media (max-width: 768px) {
+  body {
+    padding-bottom: calc(66px + env(safe-area-inset-bottom));
+  }
+
+  /* 顶部栏不再吸顶遮挡半屏，改为紧凑流式布局（必须关闭 backdrop-filter 避免创建 containing block 困住底部固定导航） */
+  .topbar {
+    position: static;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 10px 12px;
+  }
+  .brand { gap: 9px; }
+  .brand h1 { font-size: 14.5px; line-height: 1.3; }
+  .brand .sub { font-size: 11px; line-height: 1.35; }
+
+  .top-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 6px;
+  }
+  .top-actions select {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    text-overflow: ellipsis;
+  }
+  .top-actions .pill {
+    grid-column: 1 / -1;
+    text-align: center;
+    padding: 5px 10px;
+    font-size: 11.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .top-actions .btn {
+    width: 100%;
+    text-align: center;
+    padding: 7px 8px;
+    font-size: 12.5px;
+  }
+  .top-actions a.btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* 主导航改为原生风格的底部固定导航栏 */
+  .nav-tabs {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 60;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 4px;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    border-radius: 0;
+    border: 0;
+    border-top: 1px solid var(--border-hi);
+    background: rgba(12, 16, 24, 0.96);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.45);
+  }
+  .nav-tab {
+    padding: 5px 4px;
+    border-radius: 8px;
+    text-align: center;
+  }
+  .nav-full { display: none; }
+  .nav-short {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.1;
+  }
+  .nav-ico { font-style: normal; font-size: 17px; line-height: 1; }
+
+  /* 防止 iOS Safari 聚焦输入框自动放大 + 增大手指点击热区 */
+  input[type="search"], input[type="number"], select, textarea {
+    font-size: 16px;
+    min-height: 38px;
+    padding: 7px 10px;
+  }
+  .btn { min-height: 38px; padding: 8px 12px; }
+  .btn.small { min-height: 34px; padding: 6px 10px; font-size: 12.5px; }
+  .btn.xs { min-height: 30px; padding: 5px 8px; font-size: 12px; }
+  .icon-btn { width: 34px; height: 34px; font-size: 15px; }
+  .tier-btn, .kind-btn { min-height: 35px; padding: 6px 4px; font-size: 12px; }
+  .reg-btn { min-height: 32px; padding: 5px 10px; font-size: 12px; }
+  .slot-rm { padding: 4px 6px; font-size: 15px; }
+  .slot-edit-btn { min-height: 32px; padding: 6px 6px; font-size: 12px; }
+  .chk { min-height: 28px; }
+  .chk input[type="checkbox"] { width: 16px; height: 16px; }
+
+  /* 页面与面板间距更紧凑 */
+  .layout, .scan-layout {
+    padding: 10px 10px 22px;
+    gap: 12px;
+  }
+  .workspace { gap: 12px; }
+  .panel { padding: 11px; border-radius: 10px; }
+  .panel-hd { gap: 8px; margin-bottom: 10px; }
+  .panel-hd h2 { font-size: 14px; }
+  .hd-btns { width: 100%; gap: 6px; }
+  .hd-btns > .btn, .hd-btns > select { flex: 1 1 auto; text-align: center; }
+  .hd-btns > select { width: 100%; max-width: 100%; min-width: 0; }
+
+  /* 地区与模式标签条单行横向滑动，不堆叠占位 */
+  .region-tabs, .tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+    max-width: 100%;
+  }
+  .region-tabs::-webkit-scrollbar, .tabs::-webkit-scrollbar { display: none; }
+  .reg-btn, .tab { flex-shrink: 0; white-space: nowrap; }
+  .tab { padding: 7px 11px; font-size: 12.5px; }
+
+  /* 目标选择面板 */
+  .boss-list { max-height: 205px; }
+  .boss-item { padding: 8px 9px; }
+  .tier-bar { grid-template-columns: repeat(4, 1fr); gap: 5px; }
+  .boss-card-hd { flex-wrap: wrap; }
+  .kv-grid { grid-template-columns: 1fr; gap: 4px; }
+
+  /* 测试阵容 6 槽与自动配队 */
+  .team-slots { gap: 7px; }
+  .slot-card { padding: 8px; min-height: 112px; }
+  .slot-name { font-size: 12.5px; word-break: break-word; }
+  .auto-opts { width: 100%; }
+  .auto-opts select { width: 100%; max-width: 100%; min-width: 0; }
+  .rec-hd { flex-wrap: wrap; gap: 6px; }
+  .rec-mon-chip { font-size: 11px; padding: 3px 6px; }
+
+  /* 胜率主卡片与伤害表 */
+  .wr-hero {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 11px 12px;
+  }
+  .wr-big { font-size: 28px; }
+  .wr-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 12px;
+  }
+  .meter-table { min-width: 340px; font-size: 11.5px; }
+  .meter-table th, .meter-table td { padding: 6px 5px; white-space: nowrap; }
+  .bar-mini { width: 56px; }
+
+  /* 盒子挑选区：手机端双列展示，翻找更快 */
+  .picker-filters { width: 100%; gap: 6px; }
+  .picker-filters input[type="search"], .picker-filters select {
+    width: 100%;
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  .picker-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+    max-height: 55vh;
+    padding-right: 0;
+  }
+  .mon-card { padding: 7px 8px; }
+  .mon-card-hd b { font-size: 12px; }
+
+  /* 可通关总览：筛选项单列 + 7列表格自动转为移动端卡片 */
+  .scan-controls { grid-template-columns: 1fr; gap: 10px; }
+  .scan-controls-sub { gap: 8px; }
+  .scan-gem-field { flex: 1 1 100%; width: 100%; }
+  .scan-sub-chk { margin-top: 0; }
+  .preset-btns { flex-wrap: wrap; }
+  .kpi-card { padding: 10px 11px; }
+  .kpi-card small { font-size: 11px; }
+  .kpi-card b { font-size: 21px; }
+
+  .scan-table, .scan-table tbody { display: block; width: 100%; }
+  .scan-table thead { display: none; }
+  .scan-table tbody { display: flex; flex-direction: column; gap: 10px; }
+  .scan-table tr {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 6px 8px;
+    align-items: center;
+    padding: 10px 11px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+  .scan-table td {
+    display: block;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+  }
+  .scan-table tr:hover td { background: transparent; }
+  .scan-table td:nth-child(1) { grid-column: 1; grid-row: 1; }
+  .scan-table td:nth-child(2) { grid-column: 2; grid-row: 1; }
+  .scan-table td:nth-child(5) { grid-column: 3; grid-row: 1; text-align: right; }
+  .scan-table td:nth-child(4) { grid-column: 1 / -1; grid-row: 2; }
+  .scan-table td:nth-child(3) { grid-column: 1 / -1; grid-row: 3; }
+  .scan-table td:nth-child(6) { grid-column: 1 / -1; grid-row: 4; }
+  .scan-table td:nth-child(7) { grid-column: 1 / -1; grid-row: 5; text-align: left !important; margin-top: 2px; }
+  .scan-table td:nth-child(7) .btn { width: 100%; }
+
+  /* 地下 / 糖果 / 方块 / 对战塔 */
+  .farm-team-grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .farm-rank-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .dist-bars, .dist-bars.cols-5 { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .ug-usage-bar { padding: 8px 10px; font-size: 12px; }
+  .custom-suggest-grid { max-height: 145px; }
+  .custom-pick-btn { padding: 6px 9px; font-size: 12px; }
+
+  /* 弹窗改为底部抽屉风格，单手好操作 */
+  .modal-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+  .modal {
+    max-width: 100%;
+    max-height: 90dvh;
+    border-radius: 16px 16px 0 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+  }
+  .modal-hd { padding: 12px 14px; }
+  .modal-bd { padding: 12px 14px; }
+  .modal-ft {
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .modal-ft .grow { display: none; }
+  .modal-ft .btn { flex: 1 1 auto; text-align: center; }
+  .edit-grid { grid-template-columns: 1fr; gap: 9px; }
+  .edit-spacer { display: none; }
+  .move-ban-list { max-height: 175px; }
+  .move-ban-chip { padding: 6px 9px; font-size: 12px; }
+}
+
+@media (max-width: 420px) {
+  .stat-mini { grid-template-columns: repeat(3, 1fr); }
+  .dist-bars, .dist-bars.cols-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wr-kpis { grid-template-columns: 1fr; }
+  .kpi-card b { font-size: 19px; }
+  .tier-bar { grid-template-columns: repeat(3, 1fr); }
+}
+
   </style>
 </head>
 <body>
@@ -741,10 +1020,10 @@ textarea { width: 100%; resize: vertical; font-family: ui-monospace, Consolas, m
     </div>
 
     <nav class="nav-tabs" id="main-nav">
-      <button class="nav-tab active" data-view="sim">⚔️ 神兽/联盟模拟</button>
-      <button class="nav-tab" data-view="scan">📋 可通关总览</button>
-      <button class="nav-tab" data-view="farm">⛏️ 地下 / 工厂 / 首领 / 对战塔</button>
-      <button class="nav-tab" data-view="advise">🌱 推荐养成</button>
+      <button class="nav-tab active" data-view="sim"><span class="nav-full">⚔️ 神兽/联盟模拟</span><span class="nav-short"><i class="nav-ico">⚔️</i><span>模拟</span></span></button>
+      <button class="nav-tab" data-view="scan"><span class="nav-full">📋 可通关总览</span><span class="nav-short"><i class="nav-ico">📋</i><span>总览</span></span></button>
+      <button class="nav-tab" data-view="farm"><span class="nav-full">⛏️ 地下 / 工厂 / 首领 / 对战塔</span><span class="nav-short"><i class="nav-ico">⛏️</i><span>刷本</span></span></button>
+      <button class="nav-tab" data-view="advise"><span class="nav-full">🌱 推荐养成</span><span class="nav-short"><i class="nav-ico">🌱</i><span>养成</span></span></button>
     </nav>
 
     <div class="top-actions">
@@ -1011,15 +1290,15 @@ textarea { width: 100%; resize: vertical; font-family: ui-monospace, Consolas, m
       </div>
 
       <div class="scan-controls-sub">
-        <label class="field" style="flex:0 0 240px;">
+        <label class="field scan-gem-field">
           <span>按需要的宝石属性筛选</span>
           <select id="scan-gem-filter"></select>
         </label>
-        <label class="chk" style="margin-top:16px;" title="按游戏 LegendZones.eliteShown / leagueOpen 规则，自动跳过未捕获神兽与未通关地区的精英联盟">
+        <label class="chk scan-sub-chk" title="按游戏 LegendZones.eliteShown / leagueOpen 规则，自动跳过未捕获神兽与未通关地区的精英联盟">
           <input type="checkbox" id="scan-only-unlocked" checked />
           <span>仅扫描存档已解锁的精英神兽 / 联盟（推荐）</span>
         </label>
-        <label class="chk" style="margin-top:16px;" title="按存档记录自动跳过已领完全部宝石/框且已捕获 ✦ 异色神兽的目标；若选了具体宝石属性则只扫该属性宝石未领完的目标">
+        <label class="chk scan-sub-chk" title="按存档记录自动跳过已领完全部宝石/框且已捕获 ✦ 异色神兽的目标；若选了具体宝石属性则只扫该属性宝石未领完的目标">
           <input type="checkbox" id="scan-only-unclaimed" checked />
           <span>💎✦ 仅扫描有未领奖励或未抓闪的目标</span>
         </label>
@@ -1150,7 +1429,7 @@ textarea { width: 100%; resize: vertical; font-family: ui-monospace, Consolas, m
           <span>当日工厂主题属性</span>
           <select id="farm-candy-type"></select>
         </label>
-        <div class="muted small" style="grid-column: span 2; align-self: center;">
+        <div class="muted small farm-ctrl-note">
           说明：每 5 层全员满血并领经验糖果（56 层后数量按 ×1.21 指数递增），每 10 层额外给 5 颗神奇糖果（每日上限 25 颗，50 层拿满）。
         </div>
       </div>
@@ -8905,6 +9184,9 @@ window.PC_GAME_DATA = {"meta":{"build":"1d1d6b15fa","syncedAt":"2026-12-13T17:01
     $('#main-nav').querySelectorAll('.nav-tab').forEach((b) => {
       b.classList.toggle('active', b.dataset.view === view);
     });
+    if (window.innerWidth <= 768) {
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    }
   }
 
   /* ---------------- 目标列表（神兽 + 精英联盟）与环境 ---------------- */
@@ -9447,7 +9729,7 @@ window.PC_GAME_DATA = {"meta":{"build":"1d1d6b15fa","syncedAt":"2026-12-13T17:01
         </div>
       </div>
       ${leagueBreakdown}
-      <table class="meter-table">
+      <div class="table-scroll"><table class="meter-table">
         <thead>
           <tr>
             <th>宝可梦</th>
@@ -9458,7 +9740,7 @@ window.PC_GAME_DATA = {"meta":{"build":"1d1d6b15fa","syncedAt":"2026-12-13T17:01
           </tr>
         </thead>
         <tbody>${rows}</tbody>
-      </table>
+      </table></div>
     `;
   }
 
@@ -10805,7 +11087,7 @@ window.PC_GAME_DATA = {"meta":{"build":"1d1d6b15fa","syncedAt":"2026-12-13T17:01
               <div class="kv"><span>150F(2蛋) / 200F(3蛋) 达成率</span><b>${(res.reach150Rate * 100).toFixed(0)}% / ${(res.reach200Rate * 100).toFixed(0)}%</b></div>
               <div class="kv"><span>存档对战塔历史最高</span><b>${state.save?.raw?.tower?.top || state.save?.raw?.tower?.best?.floor || '—'} 层</b></div>
             </div>
-            <div class="dist-bars" style="grid-template-columns:repeat(5,minmax(0,1fr));">
+            <div class="dist-bars cols-5">
               ${res.buckets.map((b) => `
                 <div class="dist-col">
                   <span class="muted">${b.label}</span>
@@ -10963,10 +11245,10 @@ window.PC_GAME_DATA = {"meta":{"build":"1d1d6b15fa","syncedAt":"2026-12-13T17:01
               <div class="kpi-card"><small>150 秒场均总伤害</small><b>${Math.round(st.avgDmg).toLocaleString()}</b></div>
             </div>
             ${megaSwapBannerHtml(res.mons)}
-            <table class="meter-table" style="margin-top:8px;">
+            <div class="table-scroll" style="margin-top:8px;"><table class="meter-table">
               <thead><tr><th>10 宠出场顺位</th><th>属性</th><th>150 秒场均输出</th><th>阵亡率</th></tr></thead>
               <tbody>${rows}</tbody>
-            </table>
+            </table></div>
           </div>
         `;
       }
@@ -11650,7 +11932,7 @@ window.PC_GAME_DATA = {"meta":{"build":"1d1d6b15fa","syncedAt":"2026-12-13T17:01
           <span>讨厌属性（-20%）</span>
           <select id="ed-hate">${statOpts(hateStat, '无味（全属性 ×1）')}</select>
         </label>
-        <div></div>
+        <div class="edit-spacer"></div>
         <label class="field">
           <span>主提升属性</span>
           <select id="ed-up1-stat">${statOpts(up1Stat, '不提升')}</select>
