@@ -163,6 +163,10 @@
                 <input type="checkbox" id="opt-include-away" checked />
                 <span>含培育屋/地下</span>
               </label>
+              <label class="chk" title="v0.6.24+ 游戏已移除拆下超级石功能，默认关闭；勾选后搜索将考虑自由拆装/换石（用于预演，若后续版本恢复可一键开启）">
+                <input type="checkbox" id="opt-allow-mega-swap" />
+                <span>🔧 允许超级石拆装</span>
+              </label>
               <select id="auto-pool-mode" title="自动配队候选池来源">
                 <option value="box">从我的存档盒子搜索</option>
                 <option value="dex-r0">全图鉴模板（Lv100 R0）</option>
@@ -303,6 +307,10 @@
           <input type="checkbox" id="scan-only-unclaimed" checked />
           <span>💎✦ 仅扫描有未领奖励或未抓闪的目标</span>
         </label>
+        <label class="chk scan-sub-chk" title="v0.6.24+ 游戏已移除拆下超级石功能，默认关闭；勾选后扫描将考虑自由拆装/换石（预演）">
+          <input type="checkbox" id="scan-allow-mega-swap" />
+          <span>🔧 允许超级石拆装（预演）</span>
+        </label>
       </div>
 
       <div class="progress-wrap" id="scan-progress" hidden style="margin-top:12px;">
@@ -347,6 +355,10 @@
           <button class="tab" data-fm="tower">🗼 对战塔（整箱推层）</button>
         </div>
         <div class="hd-btns">
+          <label class="chk" style="margin-right:4px;" title="v0.6.24+ 游戏已移除拆下超级石功能，默认关闭；勾选后搜索将考虑自由拆装/换石（预演）">
+            <input type="checkbox" id="farm-allow-mega-swap" />
+            <span>🔧 允许超级石拆装</span>
+          </label>
           <select id="farm-pool-mode" title="切换推荐使用的精灵池">
             <option value="box">使用：我的存档盒子</option>
             <option value="dex-r5">使用：全图鉴 R5</option>
@@ -431,7 +443,7 @@
           <select id="farm-candy-type"></select>
         </label>
         <div class="muted small farm-ctrl-note">
-          说明：每 5 层全员满血并领经验糖果（56 层后数量按 ×1.21 指数递增），每 10 层额外给 5 颗神奇糖果（每日上限 25 颗，50 层拿满）。
+          说明：每 5 层全员满血并领经验糖果（56 层后数量按 ×1.21 指数递增），每 10 层额外给 5 颗神奇糖果（v0.6.24+ 已取消每日上限）。
         </div>
       </div>
 

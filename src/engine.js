@@ -109,6 +109,8 @@
     const BLACKLIST = new Set(C.MOVE_BLACKLIST || []);
     const SIG_STATUS = new Set(ST.signature || []);
     const STATUS_RESIST_ON = new Set(ST.resist.ON || []);
+    // v0.6.24 移除了游戏内「拆下超级石」功能，故搜索默认关闭拆装；若作者后续恢复，只需改为 true 或在 UI 勾选即可
+    const DEFAULT_ALLOW_MEGA_SWAP = false;
 
     /* ---------------- 预计算技能表（加速 20× 以上） ---------------- */
 
@@ -1566,7 +1568,8 @@
       const maxLegends = elite ? C.ELITE.LEGENDS : C.TEAM_SIZE;
       const teamSize = Math.min(C.TEAM_SIZE, options.teamSize || C.TEAM_SIZE);
 
-      const expandedPool = options.allowMegaSwap === false ? poolMons : expandMegaSwapPool(poolMons);
+      const allowMegaSwap = options.allowMegaSwap ?? DEFAULT_ALLOW_MEGA_SWAP;
+      const expandedPool = allowMegaSwap ? expandMegaSwapPool(poolMons) : poolMons;
       const validPool = expandedPool.filter((m) => m && DEX[m.id]);
       const scoredAll = validPool.map((m) => scoreMonAgainstBoss(m, boss, { eliteTier, isNight, weather }));
 
@@ -2912,7 +2915,8 @@
       const teamSize = Math.min(C.TEAM_SIZE, options.teamSize || C.TEAM_SIZE);
       const maxLegends = C.ELITE.LEGENDS ?? 1;
 
-      const expandedPool = options.allowMegaSwap === false ? poolMons : expandMegaSwapPool(poolMons);
+      const allowMegaSwap = options.allowMegaSwap ?? DEFAULT_ALLOW_MEGA_SWAP;
+      const expandedPool = allowMegaSwap ? expandMegaSwapPool(poolMons) : poolMons;
       const validPool = expandedPool.filter((m) => m && DEX[m.id]);
       const scoredAll = validPool.map((m) => scoreMonAgainstLeague(m, league, { eliteTier, isNight }));
 
@@ -3175,10 +3179,10 @@
      * ================================================================== */
 
     // 快速选出针对某个神兽/阶数的最佳阵容（用于批量全扫；v2 结合多流派种子 + 最多 2 轮精修）
-    function quickBestBossTeam(poolMons, boss, eliteTier, runs, probeRuns = 28) {
+    function quickBestBossTeam(poolMons, boss, eliteTier, runs, probeRuns = 28, allowMegaSwap = DEFAULT_ALLOW_MEGA_SWAP) {
       const isNight = boss.when === 'night' || !!boss.moon;
       const weather = boss.weather || null;
-      const plan = buildSearchPlan(poolMons, boss, { eliteTier, isNight, weather });
+      const plan = buildSearchPlan(poolMons, boss, { eliteTier, isNight, weather, allowMegaSwap });
       if (!plan || !plan.seedTeams.length) return null;
 
       let bestTeam = plan.seedTeams[0];
@@ -3220,8 +3224,8 @@
       return { mons: bestTeam.map((x) => x.mon), stats: verified };
     }
 
-    function quickBestLeagueTeam(poolMons, league, eliteTier, runs, isNight = false, probeRuns = 20) {
-      const plan = buildLeagueSearchPlan(poolMons, league, { eliteTier, isNight });
+    function quickBestLeagueTeam(poolMons, league, eliteTier, runs, isNight = false, probeRuns = 20, allowMegaSwap = DEFAULT_ALLOW_MEGA_SWAP) {
+      const plan = buildLeagueSearchPlan(poolMons, league, { eliteTier, isNight, allowMegaSwap });
       if (!plan || !plan.seedTeams.length) return null;
 
       let bestTeam = plan.seedTeams[0];
@@ -3453,6 +3457,7 @@
       const ownedSet = onlyUnlocked ? buildOwnedSpeciesSet(save) : null;
       const verifyRuns = options.verifyRuns || 120;
       const isNightLeague = !!options.isNight;
+      const allowMegaSwap = options.allowMegaSwap ?? DEFAULT_ALLOW_MEGA_SWAP;
       const onMeta = options.onMeta || (() => {});
       const onItem = options.onItem || (() => {});
       const onProgress = options.onProgress || (() => {});
@@ -3535,7 +3540,7 @@
         if (t.kind === 'boss') {
           const boss = t.target;
           if (targetTier !== 'max') {
-            const r = quickBestBossTeam(poolMons, boss, targetTier, verifyRuns);
+            const r = quickBestBossTeam(poolMons, boss, targetTier, verifyRuns, 28, allowMegaSwap);
             const wr = r ? r.stats.winRate : 0;
             item = {
               kind: 'boss',
@@ -3560,40 +3565,40 @@
             let lastTestedObj = null;
 
             if (tiers.length === 1) {
-              const r0 = quickBestBossTeam(poolMons, boss, 0, verifyRuns);
+              const r0 = quickBestBossTeam(poolMons, boss, 0, verifyRuns, 28, allowMegaSwap);
               lastTestedTier = 0; lastTestedObj = r0;
               if (r0 && r0.stats.winRate >= threshold) { bestPassTier = 0; bestPassObj = r0; }
             } else {
               // 先探 E1（最关键分水岭：能不能打精英模式）
-              const r1 = quickBestBossTeam(poolMons, boss, 1, verifyRuns);
+              const r1 = quickBestBossTeam(poolMons, boss, 1, verifyRuns, 28, allowMegaSwap);
               lastTestedTier = 1; lastTestedObj = r1;
               if (r1 && r1.stats.winRate >= threshold) {
                 bestPassTier = 1; bestPassObj = r1;
                 // 再探 E3，二分收窄到 E2 / E4 / E5
-                const r3 = quickBestBossTeam(poolMons, boss, 3, verifyRuns);
+                const r3 = quickBestBossTeam(poolMons, boss, 3, verifyRuns, 28, allowMegaSwap);
                 if (r3 && r3.stats.winRate >= threshold) {
                   bestPassTier = 3; bestPassObj = r3;
-                  const r5 = quickBestBossTeam(poolMons, boss, 5, verifyRuns);
+                  const r5 = quickBestBossTeam(poolMons, boss, 5, verifyRuns, 28, allowMegaSwap);
                   if (r5 && r5.stats.winRate >= threshold) {
                     bestPassTier = 5; bestPassObj = r5;
                     // 若 E5 已过且普通神兽存在 ✦ 异色挑战，继续向上探测 E6（✦ 异色）
                     if (!boss.mega && !boss.noElite && boss.chromaKnobs) {
-                      const r6 = quickBestBossTeam(poolMons, boss, 6, verifyRuns);
+                      const r6 = quickBestBossTeam(poolMons, boss, 6, verifyRuns, 28, allowMegaSwap);
                       if (r6 && r6.stats.winRate >= threshold) {
                         bestPassTier = 6; bestPassObj = r6;
                       }
                     }
                   } else {
-                    const r4 = quickBestBossTeam(poolMons, boss, 4, verifyRuns);
+                    const r4 = quickBestBossTeam(poolMons, boss, 4, verifyRuns, 28, allowMegaSwap);
                     if (r4 && r4.stats.winRate >= threshold) { bestPassTier = 4; bestPassObj = r4; }
                   }
                 } else {
-                  const r2 = quickBestBossTeam(poolMons, boss, 2, verifyRuns);
+                  const r2 = quickBestBossTeam(poolMons, boss, 2, verifyRuns, 28, allowMegaSwap);
                   if (r2 && r2.stats.winRate >= threshold) { bestPassTier = 2; bestPassObj = r2; }
                 }
               } else {
                 // 精英 I 未达阈值，补测普通模式（E0）
-                const r0 = quickBestBossTeam(poolMons, boss, 0, verifyRuns);
+                const r0 = quickBestBossTeam(poolMons, boss, 0, verifyRuns, 28, allowMegaSwap);
                 lastTestedTier = 0; lastTestedObj = r0;
                 if (r0 && r0.stats.winRate >= threshold) { bestPassTier = 0; bestPassObj = r0; }
               }
@@ -3619,7 +3624,7 @@
           // 精英联盟（E1..E5）
           const lg = t.target;
           if (targetTier !== 'max') {
-            const r = quickBestLeagueTeam(poolMons, lg, targetTier, verifyRuns, isNightLeague);
+            const r = quickBestLeagueTeam(poolMons, lg, targetTier, verifyRuns, isNightLeague, 20, allowMegaSwap);
             const wr = r ? r.stats.winRate : 0;
             item = {
               kind: 'league',
@@ -3638,22 +3643,22 @@
             let bestPassTier = -1;
             let bestPassObj = null;
             let lastTestedObj = null;
-            const r1 = quickBestLeagueTeam(poolMons, lg, 1, verifyRuns, isNightLeague);
+            const r1 = quickBestLeagueTeam(poolMons, lg, 1, verifyRuns, isNightLeague, 20, allowMegaSwap);
             lastTestedObj = r1;
             if (r1 && r1.stats.winRate >= threshold) {
               bestPassTier = 1; bestPassObj = r1;
-              const r3 = quickBestLeagueTeam(poolMons, lg, 3, verifyRuns, isNightLeague);
+              const r3 = quickBestLeagueTeam(poolMons, lg, 3, verifyRuns, isNightLeague, 20, allowMegaSwap);
               if (r3 && r3.stats.winRate >= threshold) {
                 bestPassTier = 3; bestPassObj = r3;
-                const r5 = quickBestLeagueTeam(poolMons, lg, 5, verifyRuns, isNightLeague);
+                const r5 = quickBestLeagueTeam(poolMons, lg, 5, verifyRuns, isNightLeague, 20, allowMegaSwap);
                 if (r5 && r5.stats.winRate >= threshold) {
                   bestPassTier = 5; bestPassObj = r5;
                 } else {
-                  const r4 = quickBestLeagueTeam(poolMons, lg, 4, verifyRuns, isNightLeague);
+                  const r4 = quickBestLeagueTeam(poolMons, lg, 4, verifyRuns, isNightLeague, 20, allowMegaSwap);
                   if (r4 && r4.stats.winRate >= threshold) { bestPassTier = 4; bestPassObj = r4; }
                 }
               } else {
-                const r2 = quickBestLeagueTeam(poolMons, lg, 2, verifyRuns, isNightLeague);
+                const r2 = quickBestLeagueTeam(poolMons, lg, 2, verifyRuns, isNightLeague, 20, allowMegaSwap);
                 if (r2 && r2.stats.winRate >= threshold) { bestPassTier = 2; bestPassObj = r2; }
               }
             }
@@ -3696,6 +3701,7 @@
       isMegaMon,
       origUidOf,
       expandMegaSwapPool,
+      DEFAULT_ALLOW_MEGA_SWAP,
       rankOf,
       effectiveRank,
       statScale,

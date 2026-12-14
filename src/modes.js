@@ -57,7 +57,8 @@
     }
 
     function expandPool(poolMons, options = {}) {
-      if (options.allowMegaSwap === false || !engine.expandMegaSwapPool) return poolMons;
+      const allow = options.allowMegaSwap ?? !!engine.DEFAULT_ALLOW_MEGA_SWAP;
+      if (!allow || !engine.expandMegaSwapPool) return poolMons;
       return engine.expandMegaSwapPool(poolMons, options.saveRaw || null);
     }
 
@@ -1636,10 +1637,11 @@
         else xl += rw.qty;
         totalXp += rw.qty * rw.xpEach;
         if (rw.sb > 0) {
-          const room = Math.max(0, CR.SB_DAY - rare);
+          // v0.6.24+ 已取消神奇糖果每日上限（SB_DAY=Infinity，JSON 序列化为 null）
+          const sbCap = (CR.SB_DAY != null && Number.isFinite(CR.SB_DAY)) ? CR.SB_DAY : Infinity;
+          const room = Math.max(0, sbCap - rare);
           const gotSb = Math.min(rw.sb, room);
           rare += gotSb;
-          // 超过每日 25 颗神奇糖果上限后，游戏额外多发一份同层经验糖果
           if (gotSb < rw.sb) {
             if (rw.item === 'exp-candy-big') big += rw.qty;
             else xl += rw.qty;
@@ -1948,18 +1950,16 @@
       };
     }
 
-    // 与游戏 a.Tower.me() + ie() + pe() 完全一致：
-    // 注意：实机 Tower 克隆塔宠时重写 uid="t:"+uid，导致 isMine() 为 false，闪光固定按 SHINY_STAT_BONUS(+10%) 计算；
+    // 与游戏 a.Tower.re() + ve() + Q() 完全一致（v0.6.24+ isMine 支持 src，异色图鉴 0~+20% 在对战塔正常生效）：
     // 按 6 维属性总和降序，按 single || id 去重，多形态阿尔宙斯合并为 1 格 + 1 条血并保留全部已拥有石板形态
     function prepareTowerRoster(poolMons) {
-      const towerShinyBonus = C.SHINY_STAT_BONUS || 0.1;
       const list = [];
       const arceusForms = new Set();
       for (const m of poolMons || []) {
         if (!m || !DEX[m.id]) continue;
         if (DEX[m.id].single === 493 || m.id === 493) arceusForms.add(m.id);
         const lv = Math.min(m.level ?? 100, TW.LEVEL_MAX);
-        const norm = { ...m, level: lv, _shinyBonus: m.shiny ? towerShinyBonus : 0 };
+        const norm = { ...m, level: lv };
         const st = engine.statsOf(norm, null);
         const statTotal = st.hp + st.atk + st.def + st.spa + st.spd + st.spe;
         list.push({ mon: norm, statTotal });

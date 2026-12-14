@@ -43,6 +43,7 @@
     noLegend: false,
     includeAway: true,
     autoPoolMode: 'box',
+    allowMegaSwap: !!engine.DEFAULT_ALLOW_MEGA_SWAP, // v0.6.24+ 默认关闭拆石；勾选即可恢复拆装预演
     autoRunning: false,
     autoCancelled: false,
     lastSim: null,
@@ -231,7 +232,7 @@
         btns.push(`<button class="${cls}" style="${compact ? '' : 'flex:1;margin-top:0;'}background:rgba(105,219,255,0.12);border-color:rgba(105,219,255,0.38);color:#9ce7ff;" ${attrName}="${slotIdx}:${g.mega}" title="直接切换为「${esc(DEX[g.mega]?.name || '')}」${bagTip}">${label}</button>`);
       }
     } else {
-      btns.push(`<button class="${cls}" style="${compact ? '' : 'flex:1;margin-top:0;'}background:rgba(255,168,76,0.13);border-color:rgba(255,168,76,0.42);color:#ffd29d;" ${attrName}="${slotIdx}:${fam.baseId}" title="拆下超级石，变为普通形态「${esc(DEX[fam.baseId]?.name || '')}」">${compact ? '🔧拆石' : '🔧 拆下超级石'}</button>`);
+      btns.push(`<button class="${cls}" style="${compact ? '' : 'flex:1;margin-top:0;'}background:rgba(255,168,76,0.13);border-color:rgba(255,168,76,0.42);color:#ffd29d;" ${attrName}="${slotIdx}:${fam.baseId}" title="切换为普通形态「${esc(DEX[fam.baseId]?.name || '')}」（v0.6.24+ 游戏暂不可拆石，仅作模拟预演）">${compact ? '🔧普通' : '🔧 切换普通(预演)'}</button>`);
       for (const g of fam.gems) {
         if (g.mega === m.id) continue;
         const suf = shortSuffix(g.mega);
@@ -272,7 +273,7 @@
       if (sw.kind === 'equip') return `<b>${esc(fromName)}${star}</b> 戴上闲置超级石 → <b>${esc(toName)}${star}</b>`;
       return `<b>${esc(fromName)}${star}</b> 更换超级石 → <b>${esc(toName)}${star}</b>`;
     });
-    return `<div style="margin-top:6px;padding:5px 8px;border-radius:6px;background:rgba(255,168,76,0.09);border:1px solid rgba(255,168,76,0.28);font-size:11.5px;color:#ffe2be;">🔧 <b>超级石调整</b>：${parts.join('；')}（游戏内可免费自由拆装）</div>`;
+    return `<div style="margin-top:6px;padding:5px 8px;border-radius:6px;background:rgba(255,168,76,0.09);border:1px solid rgba(255,168,76,0.28);font-size:11.5px;color:#ffe2be;">🔧 <b>超级石调整（预演）</b>：${parts.join('；')}（注：v0.6.24+ 游戏已暂移除拆下超级石功能）</div>`;
   }
 
   function applyLvPolicy(m) {
@@ -1026,6 +1027,7 @@
           eliteTier: Math.max(1, state.eliteTier),
           isNight: state.isNight,
           autoSwitch: state.autoSwitch,
+          allowMegaSwap: state.allowMegaSwap,
           fastRuns: 25,
           midRuns: 80,
           verifyRuns: Math.max(200, Math.min(state.runs, 400)),
@@ -1041,6 +1043,7 @@
           eliteTier: state.eliteTier,
           isNight: state.isNight,
           weather: state.weather || null,
+          allowMegaSwap: state.allowMegaSwap,
           fastRuns: 40,
           midRuns: 120,
           verifyRuns: Math.max(300, Math.min(state.runs, 600)),
@@ -1068,7 +1071,7 @@
     if (!state.lastAuto) {
       body.innerHTML = `
         <div class="empty-hint">
-          点击「⚡ 自动搜索高胜率阵容」，算法会自动遵守对应规则（精英神兽与精英联盟均限 1 神兽 + 1 Mega、禁止重复物种），自动考虑超级石自由拆装/换石组合，从你的盒子或全图鉴里搜出 Top 3 最高胜率阵容，并自动检测可禁用的干扰变化技。
+          点击「⚡ 自动搜索高胜率阵容」，算法会自动遵守对应规则（精英神兽与精英联盟均限 1 神兽 + 1 Mega、禁止重复物种），从你的盒子或全图鉴里搜出 Top 3 最高胜率阵容，并自动检测可禁用的干扰变化技。（勾选上方「🔧 允许超级石拆装」可预演拆石/换石组合）
         </div>`;
       return;
     }
@@ -1233,6 +1236,7 @@
         targetTier,
         verifyRuns: state.scanVerifyRuns,
         isNight: state.isNight,
+        allowMegaSwap: state.allowMegaSwap,
         isCancelled: () => state.scanCancelled,
         onMeta: ({ skippedLocked, skippedClaimed }) => {
           state.scanSkippedLocked = skippedLocked || 0;
@@ -2033,6 +2037,7 @@
           maxStartFloor: state.farmUgMaxStart,
           runs: 6,
           activeThemes,
+          allowMegaSwap: state.allowMegaSwap,
           saveRaw: state.save?.raw || null,
           isCancelled: () => state.farmCancelled,
           onProgress: (pct, text) => {
@@ -2280,6 +2285,7 @@
       if (state.farmMode === 'candy') {
         const res = modes.recommendCandyTeam(pool, state.farmCandyType, {
           runs: state.farmCandyType === 'all' ? 2 : 8,
+          allowMegaSwap: state.allowMegaSwap,
           saveRaw: state.save?.raw || null,
         });
         state.lastFarmCandyMons = res.mons;
@@ -2298,7 +2304,7 @@
             <div class="scan-kpis" style="margin-bottom:12px;">
               <div class="kpi-card ok"><small>预期推进层数</small><b>${st.avgFloor.toFixed(1)} 层</b></div>
               <div class="kpi-card gold"><small>Big 大糖果（100万 XP）</small><b>${st.avgBig.toFixed(1)} 颗</b></div>
-              <div class="kpi-card blue"><small>神奇糖果（日限 25）</small><b>${st.avgRare.toFixed(1)} 颗</b></div>
+              <div class="kpi-card blue"><small>神奇糖果（无日限）</small><b>${st.avgRare.toFixed(1)} 颗</b></div>
               <div class="kpi-card"><small>总预估经验 XP</small><b>${(st.avgXp / 1e6).toFixed(1)} M</b></div>
             </div>
             <div class="rec-mons">${res.mons.map((m) => monChipHtml(m)).join('')}</div>
@@ -2334,6 +2340,7 @@
           bossId: state.farmBlocBoss,
           taste: state.farmBlocTaste,
           runs: state.farmBlocBoss === 'all' ? 2 : 12,
+          allowMegaSwap: state.allowMegaSwap,
           saveRaw: state.save?.raw || null,
         });
         const ms = Math.round(performance.now() - t0);
@@ -2523,6 +2530,7 @@
         bossId: state.adviseBlocBoss,
         taste: state.adviseBlocTaste,
         weekMode: state.adviseTowerWeekMode,
+        allowMegaSwap: state.allowMegaSwap,
         savedGems,
         isCancelled: () => state.adviseCancelled,
         onProgress: (pct, text) => {
@@ -3024,7 +3032,7 @@
       ];
       return `
         <label class="field" style="grid-column:1/-1;">
-          <span>超级石 / 形态切换（免费拆装，保留等级/等阶/闪光/口味/禁招）</span>
+          <span>超级石 / 形态切换（模拟预演 · v0.6.24+ 游戏已暂移除拆石，保留等级/等阶/闪光/口味/禁招）</span>
           <select id="ed-mega-form">${opts.join('')}</select>
         </label>
       `;
@@ -3524,6 +3532,21 @@
     $('#picker-sort').addEventListener('change', (e) => { state.pickerSort = e.target.value; renderPicker(); });
     $('#picker-shiny-only').addEventListener('change', (e) => { state.shinyOnly = e.target.checked; renderPicker(); });
     $('#picker-nolegend').addEventListener('change', (e) => { state.noLegend = e.target.checked; renderPicker(); });
+
+    // 同步全局「允许超级石拆装」开关（v0.6.24+ 默认关闭，若作者恢复可一键全局开启）
+    const syncMegaSwapUI = () => {
+      for (const id of ['#opt-allow-mega-swap', '#scan-allow-mega-swap', '#farm-allow-mega-swap']) {
+        const el = $(id);
+        if (el) el.checked = !!state.allowMegaSwap;
+      }
+    };
+    syncMegaSwapUI();
+    for (const id of ['#opt-allow-mega-swap', '#scan-allow-mega-swap', '#farm-allow-mega-swap']) {
+      $(id)?.addEventListener('change', (e) => {
+        state.allowMegaSwap = !!e.target.checked;
+        syncMegaSwapUI();
+      });
+    }
 
     // Import modal & one-click clipboard / global Ctrl+V import
     $('#btn-open-import').addEventListener('click', openImportModal);

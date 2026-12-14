@@ -179,7 +179,7 @@
           baseTeam = options.customTeam.map(cloneMon);
         } else {
           const recs = await engine.findBestTeamsAsync(validPool, boss, {
-            eliteTier, isNight, weather, fastRuns: 25, midRuns: 70, verifyRuns: 150, topK: 1, isCancelled,
+            eliteTier, isNight, weather, fastRuns: 25, midRuns: 70, verifyRuns: 150, topK: 1, allowMegaSwap: !!options.allowMegaSwap, isCancelled,
           });
           baseTeam = recs[0]?.mons?.map(cloneMon) || [];
         }
@@ -261,7 +261,7 @@
           baseTeam = options.customTeam.map(cloneMon);
         } else {
           const recs = await engine.findBestLeagueTeamsAsync(validPool, league, {
-            eliteTier, isNight, fastRuns: 20, midRuns: 50, verifyRuns: 100, topK: 1, isCancelled,
+            eliteTier, isNight, fastRuns: 20, midRuns: 50, verifyRuns: 100, topK: 1, allowMegaSwap: !!options.allowMegaSwap, isCancelled,
           });
           baseTeam = recs[0]?.mons?.map(cloneMon) || [];
         }
@@ -332,7 +332,7 @@
         goalTitle = `地下通道 · ${themeName}（${startFloor} 层起）`;
         unitLabel = '层数提升';
 
-        const rec = modes.recommendUndergroundTeams(validPool, themeKey, { startFloor, numTeams: 1, runs: 6 });
+        const rec = modes.recommendUndergroundTeams(validPool, themeKey, { startFloor, numTeams: 1, runs: 6, allowMegaSwap: !!options.allowMegaSwap });
         baseTeam = rec.teams[0]?.mons?.map(cloneMon) || [];
         const inBase = new Set(baseTeam.map((m) => m.uid));
         benchCandidates = rec.ranked.filter((x) => !inBase.has(x.mon.uid)).slice(0, 5).map((x) => cloneMon(x.mon));
@@ -365,7 +365,7 @@
         goalTitle = `糖果工厂 · ${typeName}`;
         unitLabel = '糖果奖励提升';
 
-        const rec = modes.recommendCandyTeam(validPool, typeKey, { runs: typeKey === 'all' ? 1 : 4 });
+        const rec = modes.recommendCandyTeam(validPool, typeKey, { runs: typeKey === 'all' ? 1 : 4, allowMegaSwap: !!options.allowMegaSwap });
         baseTeam = rec.mons.map(cloneMon);
         const inBase = new Set(baseTeam.map((m) => m.uid));
         benchCandidates = rec.ranked.filter((x) => !inBase.has(x.mon.uid)).slice(0, 5).map((x) => cloneMon(x.mon));
@@ -453,7 +453,7 @@
         goalTitle = `方块首领 · ${bName}（${tName}）`;
         unitLabel = '方块奖励提升';
 
-        const rec = modes.recommendBlocBossTeam(validPool, { bossId, taste, runs: bossId === 'all' ? 2 : 6 });
+        const rec = modes.recommendBlocBossTeam(validPool, { bossId, taste, runs: bossId === 'all' ? 2 : 6, allowMegaSwap: !!options.allowMegaSwap });
         baseTeam = rec.mons.map(cloneMon);
         const inBase = new Set(baseTeam.map((m) => m.uid));
         benchCandidates = rec.ranked.filter((x) => !inBase.has(x.mon.uid)).slice(0, 6).map((x) => cloneMon(x.mon));
