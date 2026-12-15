@@ -878,25 +878,39 @@
     }
     const isMax = mode === 'dex-max';
     const rank = (isMax || mode === 'dex-r5') ? 5 : mode === 'dex-r3' ? 3 : 0;
-    return Object.values(DEX)
-      .filter((d) => d.id < 90000 && (!DATA.evolutions[d.id]?.length || d.id === 132 || d.id === 113))
-      .map((d) => {
-        let taste = null;
-        if (isMax) {
-          const main = d.stats.atk >= d.stats.spa ? 'atk' : 'spa';
-          const dump = main === 'atk' ? 'spa' : 'atk';
-          taste = { h: dump, up: { [main]: 25 }, sw: {}, n: 25 };
-        }
-        return {
-          uid: `tpl_${d.id}`,
+    const out = [];
+    for (const d of Object.values(DEX)) {
+      if (d.id >= 90000 || (DATA.evolutions[d.id]?.length && d.id !== 132 && d.id !== 113)) continue;
+      let taste = null;
+      if (isMax) {
+        const main = d.stats.atk >= d.stats.spa ? 'atk' : 'spa';
+        const dump = main === 'atk' ? 'spa' : 'atk';
+        taste = { h: dump, up: { [main]: 25 }, sw: {}, n: 25 };
+      }
+      out.push({
+        uid: `tpl_${d.id}`,
+        id: d.id,
+        level: 100,
+        shiny: isMax ? !d.noShiny : false,
+        rank,
+        taste,
+        _source: 'tpl',
+      });
+      // 全图鉴满配同时提供非闪原体：地下通道 / 糖果工厂 / 方块首领 / 普通神兽按实机 beingOf 规则可「闪光 + 普通原体」同队双上
+      // （精英模式与对战塔会自动按 speciesOf / single||id 去重，仅保留更强的闪光体）
+      if (isMax && !d.noShiny && !d.single && !d.mega) {
+        out.push({
+          uid: `tpl_${d.id}_n`,
           id: d.id,
           level: 100,
-          shiny: isMax ? !d.noShiny : false,
+          shiny: false,
           rank,
-          taste,
+          taste: taste ? JSON.parse(JSON.stringify(taste)) : null,
           _source: 'tpl',
-        };
-      });
+        });
+      }
+    }
+    return out;
   }
 
   function syncPoolModeUI() {
@@ -2088,7 +2102,7 @@
             <div class="panel-hd">
               <div>
                 <h2>⛏️ 地下通道${isRemainMode && state.autoPoolMode === 'box' ? '今日剩余' : '每日'} ${res.teams.length} 队最优编队 · ${esc(thName)} <span class="tag">${esc(poolLabel)}</span></h2>
-                <div class="muted small" style="margin-top:2px;">v0.6+ 规则：最深 1000 层（100F 起敌人带 R1~R5 等阶、250F 起每层多场野怪），每日满额 10 次 ×1.2 收益，每队限 1 只 Mega · 日均星桃果 ${tot.starf.toFixed(1)} 个 · 石板 ${tot.plate.toFixed(2)} 块</div>
+                <div class="muted small" style="margin-top:2px;">v0.6+ 规则：最深 1000 层（100F 起敌人带 R1~R5 等阶、250F 起每层多场野怪），每日满额 10 次 ×1.2 收益，每队限 1 只 Mega、允许同种「闪光+原体」同队（single 多形态组除外）· 日均星桃果 ${tot.starf.toFixed(1)} 个 · 石板 ${tot.plate.toFixed(2)} 块</div>
                 ${activeBanner}
                 ${excludeBanner}
               </div>

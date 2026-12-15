@@ -337,11 +337,11 @@
         const inBase = new Set(baseTeam.map((m) => m.uid));
         benchCandidates = rec.ranked.filter((x) => !inBase.has(x.mon.uid)).slice(0, 5).map((x) => cloneMon(x.mon));
 
-        // 新异色培养候选（地下通道：同主力中位 Rank 的高种族/克制新物种）
+        // 新异色培养候选（地下通道：允许与普通原体双上，仅排除主力已有闪光或同 single 组的物种）
         const refRankUg = medianRankOf(baseTeam, () => true);
-        const baseIdsUg = new Set(baseTeam.map((m) => m.id));
+        const baseShinyBeingUg = new Set(baseTeam.filter((m) => m.shiny || DEX[m.id]?.single).map((m) => DEX[m.id]?.single || m.id));
         const dexUgPool = FINAL_DEX_SPECIES
-          .filter((d) => !baseIdsUg.has(d.id))
+          .filter((d) => !baseShinyBeingUg.has(d.single || d.id))
           .map((d) => ({ uid: `new_shiny_${d.id}`, id: d.id, level: 100, shiny: true, rank: refRankUg, taste: null, _source: 'tpl' }));
         const dexUgRec = modes.recommendUndergroundTeams(dexUgPool, themeKey, { startFloor, numTeams: 1, runs: 2 });
         for (const x of (dexUgRec.ranked || []).slice(0, 5)) {
@@ -371,9 +371,9 @@
         benchCandidates = rec.ranked.filter((x) => !inBase.has(x.mon.uid)).slice(0, 5).map((x) => cloneMon(x.mon));
 
         const refRankCd = medianRankOf(baseTeam, () => true);
-        const baseIdsCd = new Set(baseTeam.map((m) => m.id));
+        const baseShinyBeingCd = new Set(baseTeam.filter((m) => m.shiny || DEX[m.id]?.single).map((m) => DEX[m.id]?.single || m.id));
         const dexCdPool = FINAL_DEX_SPECIES
-          .filter((d) => !baseIdsCd.has(d.id))
+          .filter((d) => !baseShinyBeingCd.has(d.single || d.id))
           .map((d) => ({ uid: `new_shiny_${d.id}`, id: d.id, level: 100, shiny: true, rank: refRankCd, taste: null, _source: 'tpl' }));
         const dexCdRec = modes.recommendCandyTeam(dexCdPool, typeKey, { runs: 1 });
         for (const x of (dexCdRec.ranked || []).slice(0, 5)) {
@@ -459,9 +459,9 @@
         benchCandidates = rec.ranked.filter((x) => !inBase.has(x.mon.uid)).slice(0, 6).map((x) => cloneMon(x.mon));
 
         const refRankBb = medianRankOf(baseTeam, () => true);
-        const baseIdsBb = new Set(baseTeam.map((m) => m.id));
+        const baseShinyBeingBb = new Set(baseTeam.filter((m) => m.shiny || DEX[m.id]?.single).map((m) => DEX[m.id]?.single || m.id));
         const dexBbPool = FINAL_DEX_SPECIES
-          .filter((d) => !baseIdsBb.has(d.id))
+          .filter((d) => !baseShinyBeingBb.has(d.single || d.id))
           .map((d) => ({ uid: `new_shiny_${d.id}`, id: d.id, level: 100, shiny: true, rank: refRankBb, taste: null, _source: 'tpl' }));
         const dexBbRec = modes.recommendBlocBossTeam(dexBbPool, { bossId, taste, runs: 1 });
         for (const x of (dexBbRec.ranked || []).slice(0, 5)) {
@@ -503,17 +503,25 @@
             const v = engine.validateTeam(candTeam, options.eliteTier ?? 5, goal === 'elite-league' ? 'league' : 'boss');
             if (!v.ok) continue;
           } else {
-            // 地下/糖果/方块首领：最多 1 只 Mega，避免同物种与同物理个体重复
-            let megas = 0;
-            const seenSp = new Set();
+            // 地下/糖果/方块首领：1:1 复刻游戏 beingOf（最多 1 只 Mega、同 single 形态组限 1 只、允许同种「闪光 + 普通原体」同队、遵守 TEAM_APART 与同物理个体互斥）
+            const seenBeing = new Set();
             const seenOrig = new Set();
             let valid = true;
-            for (const cm of candTeam) {
+            for (let a = 0; a < candTeam.length; a++) {
+              const cm = candTeam[a];
               const oUid = engine.origUidOf ? engine.origUidOf(cm) : cm.uid;
-              if (DEX[cm.id]?.mega) megas++;
-              if (megas > 1 || seenSp.has(cm.id) || (oUid && seenOrig.has(oUid))) { valid = false; break; }
-              seenSp.add(cm.id);
+              const bk = DEX[cm.id]?.mega ? 'mega' : (DEX[cm.id]?.single || ((cm.shiny ? 'shiny:' : 'mon:') + cm.id));
+              if (seenBeing.has(bk) || (oUid && seenOrig.has(oUid))) { valid = false; break; }
+              seenBeing.add(bk);
               if (oUid) seenOrig.add(oUid);
+              for (let b = a + 1; b < candTeam.length; b++) {
+                const bid = candTeam[b].id;
+                if ((C.TEAM_APART || []).some(([ldr, grp]) => (cm.id === ldr && grp.includes(bid)) || (bid === ldr && grp.includes(cm.id)))) {
+                  valid = false;
+                  break;
+                }
+              }
+              if (!valid) break;
             }
             if (!valid) continue;
           }

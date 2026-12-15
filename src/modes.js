@@ -1168,12 +1168,13 @@
 
       const ugConflict = (arr, cand) => {
         const ou = origUidOf(cand);
-        const cMega = !!DEX[cand.id]?.mega;
+        const cKey = eventTeamKey(cand);
         for (let i = 0; i < arr.length; i++) {
           const p = arr[i];
           if (ou && origUidOf(p) === ou) return true;
           if (p.uid === cand.uid) return true;
-          if (cMega && DEX[p.id]?.mega) return true;
+          // 1:1 复刻游戏 a.Game.beingOf：限 1 只 Mega、同形态组(single)限 1 只、禁止双普通/双闪同种，允许同种「闪光 + 普通原体」同队
+          if (eventTeamKey(p) === cKey) return true;
           if (apartConflict(p.id, cand.id)) return true;
         }
         return false;
@@ -1365,20 +1366,19 @@
         }
       }
 
-      // 游戏规则：同日不同队可以使用不同形态（如焰白/暗黑酋雷姆、普通/起源骑拉帝纳、不同石板创世神），
-      // 仅「同一只/同名 uid」不可同日出征两次，且「同一支 3 宠小队内」不放同形态组(single)重复宠、限 1 只 Mega、遵守 TEAM_APART
+      // 游戏规则（1:1 复刻 EventTeam + a.Game.beingOf）：
+      // - 跨队：仅同一只物理个体(uid)不可同日出征两次（同日不同队可用不同形态/不同个体）
+      // - 单支 3 宠小队内：按 beingOf 去重（允许同种「闪光 + 普通原体」同队！禁止双普通/双闪同种、同形态组 single 重复、双 Mega 及 TEAM_APART）
       const usedUids = new Set();
       const sameTeamConflict = (teamArr, candMon) => {
-        const cSingle = DEX[candMon.id]?.single;
-        const cMega = !!DEX[candMon.id]?.mega;
         const cOrig = origUidOf(candMon);
+        const cKey = eventTeamKey(candMon);
         for (let i = 0; i < teamArr.length; i++) {
           const p = teamArr[i];
           if (cOrig && origUidOf(p) === cOrig) return true;
           if (p.uid === candMon.uid) return true;
-          if (cMega && DEX[p.id]?.mega) return true;
+          if (eventTeamKey(p) === cKey) return true;
           if (apartConflict(p.id, candMon.id)) return true;
-          if (isTemplatePool && cSingle && DEX[p.id]?.single === cSingle) return true;
         }
         return false;
       };
