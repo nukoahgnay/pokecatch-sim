@@ -25,6 +25,7 @@
       <button class="nav-tab" data-view="scan"><span class="nav-full">📋 可通关总览</span><span class="nav-short"><i class="nav-ico">📋</i><span>总览</span></span></button>
       <button class="nav-tab" data-view="farm"><span class="nav-full">⛏️ 地下 / 工厂 / 首领 / 对战塔</span><span class="nav-short"><i class="nav-ico">⛏️</i><span>刷本</span></span></button>
       <button class="nav-tab" data-view="advise"><span class="nav-full">🌱 推荐养成</span><span class="nav-short"><i class="nav-ico">🌱</i><span>养成</span></span></button>
+      <button class="nav-tab" data-view="predict"><span class="nav-full">🔮 全量预测</span><span class="nav-short"><i class="nav-ico">🔮</i><span>预测</span></span></button>
     </nav>
 
     <div class="top-actions">
@@ -621,6 +622,41 @@
     </div>
   </main>
 
+  <!-- ==================== 视图 5：全量可预测机制（v0.6.252 1:1 PRNG） ==================== -->
+  <main class="scan-layout" id="view-predict" hidden>
+    <div class="panel">
+      <div class="panel-hd">
+        <div>
+          <h2>🔮 全量可预测机制（1:1 同步 v0.6.252 实机 PRNG &amp; 全保底）</h2>
+          <div class="muted small" style="margin-top:2px;">直接基于顶部导入的存档精确推算：野生/隐藏点/章节 Mega Raid/至尊晶洞超级石、未来 72h 天气刷新、地下晶洞、野生/化石/孵蛋遇闪、推币机天降。</div>
+        </div>
+        <div class="hd-btns">
+          <label class="chk" style="font-size:12px;">
+            <input type="checkbox" id="pred-only-missing" checked />
+            <span>仅显示未集齐超级石</span>
+          </label>
+          <button class="btn ghost small" id="btn-pred-refresh">🔄 刷新天气表</button>
+        </div>
+      </div>
+
+      <div class="pred-meta" id="pred-meta"></div>
+
+      <div class="advise-goal-tabs" id="pred-sub-tabs" style="margin-top:10px;">
+        <button class="kind-btn active" data-ptab="drops">💎 野生超级石</button>
+        <button class="kind-btn" data-ptab="spots">❓ 隐藏点超级石</button>
+        <button class="kind-btn" data-ptab="raids">⚡ 章节Mega团战</button>
+        <button class="kind-btn" data-ptab="geodes">⛏️ 地下晶洞</button>
+        <button class="kind-btn" data-ptab="shiny">✨ 野生/化石遇闪</button>
+        <button class="kind-btn" data-ptab="eggs">🥚 培育屋孵蛋</button>
+        <button class="kind-btn" data-ptab="casino">🎰 推币机天降</button>
+      </div>
+    </div>
+
+    <div class="panel" id="pred-content">
+      <div class="empty-hint">请先点击顶部 <b>「📋 一键剪贴板导入」</b> 或按 <code>Ctrl+V</code> 导入你的游戏存档，即可立即查看全量预测结果。</div>
+    </div>
+  </main>
+
   <!-- 导入存档弹窗 -->
   <div class="modal-backdrop" id="import-modal" hidden>
     <div class="modal">
@@ -709,6 +745,9 @@
   </script>
   <script>
 /*__INLINE_ADVISOR__*/
+  </script>
+  <script>
+/*__INLINE_PREDICTOR__*/
   </script>
   <script>
 /*__INLINE_APP__*/

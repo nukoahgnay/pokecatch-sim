@@ -306,9 +306,11 @@
     $('#view-scan').hidden = view !== 'scan';
     $('#view-farm').hidden = view !== 'farm';
     $('#view-advise').hidden = view !== 'advise';
+    if ($('#view-predict')) $('#view-predict').hidden = view !== 'predict';
     $('#main-nav').querySelectorAll('.nav-tab').forEach((b) => {
       b.classList.toggle('active', b.dataset.view === view);
     });
+    if (view === 'predict') renderPredictView();
     if (window.innerWidth <= 768) {
       window.scrollTo({ top: 0, behavior: 'instant' });
     }
@@ -2940,6 +2942,8 @@
       invalidateScoreCache();
       renderPicker();
       renderScanResults();
+      state.predCache = null;
+      renderPredictView();
       closeImportModal();
     } catch (err) {
       const el = $('#import-err');
@@ -3710,6 +3714,158 @@
         }
       }
     });
+    // 全量预测标签页交互
+    const predTabs = $('#pred-sub-tabs');
+    if (predTabs) {
+      predTabs.querySelectorAll('.kind-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.predTab = btn.dataset.ptab || 'drops';
+          predTabs.querySelectorAll('.kind-btn').forEach((b) => b.classList.toggle('active', b === btn));
+          renderPredictView();
+        });
+      });
+    }
+    if ($('#pred-only-missing')) {
+      $('#pred-only-missing').addEventListener('change', () => renderPredictView());
+    }
+    if ($('#btn-pred-refresh')) {
+      $('#btn-pred-refresh').addEventListener('click', () => {
+        state.predCache = null;
+        renderPredictView();
+      });
+    }
+  }
+
+  /* ---------------- 视图 5：全量可预测机制渲染 ---------------- */
+
+  function renderPredictView() {
+    const contentEl = $('#pred-content');
+    const metaEl = $('#pred-meta');
+    if (!contentEl || !metaEl) return;
+
+    const raw = state.save?.raw;
+    if (!raw || !raw.trainer || !window.PCPredictor) {
+      metaEl.innerHTML = '';
+      contentEl.innerHTML = '<div class="empty-hint">请先点击顶部 <b>「📋 一键剪贴板导入」</b> 或按 <code>Ctrl+V</code> 导入你的真实游戏存档（示例盒子不含随机种子），即可立即查看全量预测结果。</div>';
+      return;
+    }
+
+    if (!state.predCache || state.predCache._raw !== raw) {
+      const data = window.PCPredictor.predictAll(raw);
+      state.predCache = { _raw: raw, data };
+    }
+    const D = state.predCache.data;
+    const m = D.meta;
+    metaEl.innerHTML = [
+      ['训练家', esc(m.trainerName)],
+      ['存档 Seed', esc(m.seed)],
+      ['总战斗场次', m.battles.toLocaleString()],
+      ['超级石收集', `普 ${m.totalMegaNormal}/${m.totalMegaTypes} · 闪 ${m.totalMegaShiny}/${m.totalMegaTypes}`],
+      ['野生 / 化石计数', `${m.wildN.toLocaleString()} / ${m.fossilN}`],
+      ['已生蛋 / 推币天降', `${m.laidEggs} / ${m.pushK}`],
+    ].map(([k, v]) => `<div class="pred-stat"><small>${k}</small><b>${v}</b></div>`).join('');
+
+    const tab = state.predTab || 'drops';
+    const onlyMissing = !!$('#pred-only-missing')?.checked;
+
+    if (tab === 'drops') {
+      const rows = D.megaDrops.filter((x) => !onlyMissing || !x.done);
+      contentEl.innerHTML = `<div class="pred-table-wrap"><table class="pred-table"><thead><tr>
+        <th>超级石</th><th>当前拥有</th><th>已刷</th><th>基础率 / 条件</th><th>刷取地点</th><th>后续掉落预测（含 v0.6.252 保底）</th>
+      </tr></thead><tbody>${rows.map((d) => {
+        const names = d.gems.map((g) => esc(g.name)).join(' / ');
+        const owned = d.gems.map((g) =>
+          (g.hasNormal ? '<span class="pred-badge norm">普✓</span>' : '<span class="pred-badge done">普✗</span>') +
+          (g.hasShiny ? '<span class="pred-badge shiny">闪✓</span>' : '<span class="pred-badge done">闪✗</span>')
+        ).join('<br>');
+        const pred = d.done
+          ? '<span class="pred-badge ok">已集齐</span>'
+          : d.upcoming.map((u) =>
+              `<span class="pred-badge ${u.shiny ? 'shiny' : 'norm'}">第 ${u.inTries} 只 → ${u.shiny ? '✨异色' : '普通'}${d.gems.length > 1 ? ' ' + esc(u.name) : ''}</span>`
+            ).join('');
+        return `<tr><td><b>${names}</b></td><td>${owned}</td><td>${d.currentN}</td><td>${(d.rate * 100).toFixed(1).replace(/\.0$/, '')}% · ${esc(d.when)}</td><td>${esc(d.where)}</td><td>${pred}</td></tr>`;
+      }).join('')}</tbody></table></div>`;
+    } else if (tab === 'spots') {
+      const rows = D.megaSpots.filter((x) => !onlyMissing || !x.done);
+      contentEl.innerHTML = `<div class="pred-table-wrap"><table class="pred-table"><thead><tr>
+        <th>超级石</th><th>拥有</th><th>已判定</th><th>15场冷却</th><th>必备队伍 / 条件</th><th>地点</th><th>后续掉落预测（含 v0.6.252 保底）</th>
+      </tr></thead><tbody>${rows.map((s) => {
+        const owned = (s.hasNormal ? '<span class="pred-badge norm">普✓</span>' : '<span class="pred-badge done">普✗</span>') +
+                      (s.hasShiny ? '<span class="pred-badge shiny">闪✓</span>' : '<span class="pred-badge done">闪✗</span>');
+        const cd = s.battlesLeft > 0 ? `<span class="pred-badge warn">差 ${s.battlesLeft} 场战斗</span>` : '<span class="pred-badge ok">已就绪</span>';
+        const waitHtml = s.waiting ? `<span class="pred-badge purp">图里已出待拾(${s.waiting.shiny ? '闪' : '普'})</span>` : '';
+        const pred = s.done
+          ? '<span class="pred-badge ok">已集齐</span>'
+          : waitHtml + s.upcoming.map((u) => `<span class="pred-badge ${u.shiny ? 'shiny' : 'norm'}">第 ${u.inTries} 次 → ${u.shiny ? '✨异色' : '普通'}</span>`).join('');
+        return `<tr><td><b>${esc(s.name)}</b></td><td>${owned}</td><td>${s.currentQ}</td><td>${cd}</td><td>${esc(s.team)} · ${esc(s.when)}</td><td>${esc(s.where)}</td><td>${pred}</td></tr>`;
+      }).join('')}</tbody></table></div>`;
+    } else if (tab === 'raids') {
+      const rows = D.megaRaids.filter((x) => !onlyMissing || !x.done);
+      contentEl.innerHTML = `<div class="pred-table-wrap"><table class="pred-table"><thead><tr>
+        <th>超级石</th><th>拥有</th><th>已打</th><th>触发天气 / 地点</th><th>未来 72h 刷新（本地时间）</th><th>后续掉落预测（含 v0.6.252 保底）</th>
+      </tr></thead><tbody>${rows.map((r) => {
+        const owned = (r.hasNormal ? '<span class="pred-badge norm">普✓</span>' : '<span class="pred-badge done">普✗</span>') +
+                      (r.hasShiny ? '<span class="pred-badge shiny">闪✓</span>' : '<span class="pred-badge done">闪✗</span>');
+        const wins = r.when === '常驻剧情'
+          ? '<span class="pred-badge ok">常驻</span>'
+          : (r.windows.length
+              ? r.windows.map((w) => `<span class="pred-badge ${w.inHours === 0 ? 'ok' : 'done'}">${esc(w.timeStr)}${w.inHours === 0 ? ' (正在刷!)' : ''}</span>`).join('')
+              : '<span class="pred-badge done">72h内无</span>');
+        const pred = r.done
+          ? '<span class="pred-badge ok">已集齐</span>'
+          : r.upcomingDrops.map((u) => `<span class="pred-badge ${u.shiny ? 'shiny' : 'norm'}">第 ${u.inTries} 场 → ${u.shiny ? '✨异色' : '普通'}</span>`).join('');
+        return `<tr><td><b>${esc(r.name)}</b></td><td>${owned}</td><td>${r.currentR}</td><td>${esc(r.when)} · ${esc(r.where)}</td><td>${wins}</td><td>${pred}</td></tr>`;
+      }).join('')}</tbody></table></div>`;
+    } else if (tab === 'geodes') {
+      const sg = D.supremeGeodeStones;
+      const sgHtml = `<div class="pred-subcard" style="margin-bottom:12px;">
+        <h3>💎 至尊晶洞 · 超级石预测（含 v0.6.252 保底 · 已开 ${sg.currentOpened} / 库存 ${sg.stock}）</h3>
+        <div style="margin-bottom:6px;">${sg.status.map((s) =>
+          `<b>${esc(s.name)}</b> ${s.hasNormal ? '<span class="pred-badge norm">普✓</span>' : '<span class="pred-badge done">普✗</span>'}${s.hasShiny ? '<span class="pred-badge shiny">闪✓</span>' : '<span class="pred-badge done">闪✗</span>'}`
+        ).join(' &nbsp; ')}</div>
+        <div>${sg.upcoming.length
+          ? sg.upcoming.map((u) => `<span class="pred-badge ${u.shiny ? 'shiny' : 'norm'}">第 ${u.inTries} 个 → ${u.shiny ? '✨异色' : '普通'}${esc(u.name)}</span>`).join('')
+          : '<span class="pred-badge ok">已全部集齐</span>'}</div>
+      </div>`;
+      const cards = D.geodes.map((g) => `<div class="pred-subcard">
+        <h3>${esc(g.name)}（已开 ${g.currentOpened} · 库存 ${g.stock}）</h3>
+        <div>${g.preview.map((p) => `<span class="pred-badge ${p.upgraded ? 'purp' : 'done'}">#${p.inTries} ${esc(p.gemLabel)}${p.upgraded ? ' ↑' : ''}</span>`).join('')}</div>
+      </div>`).join('');
+      contentEl.innerHTML = sgHtml + `<div class="pred-grid2">${cards}</div>`;
+    } else if (tab === 'shiny') {
+      const w = D.wildHits, f = D.fossilHits;
+      contentEl.innerHTML = `<div class="pred-grid2">
+        <div class="pred-subcard">
+          <h3>✨ 野生遇闪预测（当前 wildN = ${m.wildN.toLocaleString()}）</h3>
+          <p><b>基础 1/2048：</b><br>${w.base.map((x) => `<span class="pred-badge shiny">+${x.inTries} 只 (#${x.rollIndex})</span>`).join('')}</p>
+          <p><b>满地区图鉴 1/1024：</b><br>${w.dex2x.map((x) => `<span class="pred-badge norm">+${x.inTries} 只 (#${x.rollIndex})</span>`).join('')}</p>
+          <p><b>满图鉴 + 闪果×2 (1/512)：</b><br>${w.dex2xBerry2x.map((x) => `<span class="pred-badge ok">+${x.inTries} 只 (#${x.rollIndex})</span>`).join('')}</p>
+        </div>
+        <div class="pred-subcard">
+          <h3>🦴 化石复活闪光预测（当前 fossilN = ${m.fossilN}）</h3>
+          <p><b>基础 1/2048：</b><br>${f.base.map((x) => `<span class="pred-badge shiny">第 ${x.inTries} 个 (#${x.rollIndex})</span>`).join('')}</p>
+          <p><b>满地区图鉴 1/1024：</b><br>${f.dex2x.map((x) => `<span class="pred-badge norm">第 ${x.inTries} 个 (#${x.rollIndex})</span>`).join('')}</p>
+        </div>
+      </div>`;
+    } else if (tab === 'eggs') {
+      const e = D.eggs;
+      const cur = e.current.length
+        ? e.current.map((x) => `<span class="pred-badge ${x.isShiny ? 'shiny' : 'done'}">槽${x.slot} ${esc(x.species)} · ${x.isShiny ? '✨必闪!' : '普通'} (${x.rateLabel})</span>`).join('')
+        : '<span class="pred-badge done">孵化器当前无蛋</span>';
+      contentEl.innerHTML = `<div class="pred-subcard" style="margin-bottom:12px;"><h3>🥚 当前孵化器检测</h3><div>${cur}</div></div>
+        <div class="pred-subcard">
+          <h3>🔮 后续生蛋闪光预测（当前 laid = ${e.laid}）</h3>
+          <p><b>普通双亲 (1/512)：</b> ${e.next.normal.map((x) => `<span class="pred-badge done">第 ${x.inEggs} 颗</span>`).join('')}</p>
+          <p><b>普通双亲 + 闪果 (1/256)：</b> ${e.next.normalBerry.map((x) => `<span class="pred-badge norm">第 ${x.inEggs} 颗</span>`).join('')}</p>
+          <p><b>闪光双亲 (1/16)：</b> ${e.next.shinyParent.map((x) => `<span class="pred-badge shiny">第 ${x.inEggs} 颗</span>`).join('')}</p>
+          <p><b>闪光双亲 + 闪果 (1/8)：</b> ${e.next.shinyParentBerry.map((x) => `<span class="pred-badge ok">第 ${x.inEggs} 颗</span>`).join('')}</p>
+        </div>`;
+    } else if (tab === 'casino') {
+      contentEl.innerHTML = `<div class="pred-subcard">
+        <h3>🎰 游戏厅推币机 · 未来 25 次天降（每 50 币一次 · 当前 push.k = ${m.pushK}）</h3>
+        <div>${D.pushSky.map((x) => `<span class="pred-badge ${x.kind === 'stone' ? 'norm' : x.kind === 'evo' ? 'purp' : 'done'}">#${x.inDrops} ${esc(x.label)}</span>`).join('')}</div>
+      </div>`;
+    }
   }
 
   init();

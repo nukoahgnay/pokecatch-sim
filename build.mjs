@@ -16,6 +16,7 @@ const dataJson = fs.readFileSync(path.join(SRC, 'game-data.json'), 'utf8');
 const engineJs = fs.readFileSync(path.join(SRC, 'engine.js'), 'utf8');
 const modesJs = fs.readFileSync(path.join(SRC, 'modes.js'), 'utf8');
 const advisorJs = fs.readFileSync(path.join(SRC, 'advisor.js'), 'utf8');
+const predictorJs = fs.readFileSync(path.join(SRC, 'predictor.js'), 'utf8');
 const appJs = fs.readFileSync(path.join(SRC, 'app.js'), 'utf8');
 
 const safeScript = (s) => s.replace(/<\/script/gi, '<\\/script');
@@ -26,6 +27,7 @@ const html = tpl
   .replace('/*__INLINE_ENGINE__*/', () => safeScript(engineJs))
   .replace('/*__INLINE_MODES__*/', () => safeScript(modesJs))
   .replace('/*__INLINE_ADVISOR__*/', () => safeScript(advisorJs))
+  .replace('/*__INLINE_PREDICTOR__*/', () => safeScript(predictorJs))
   .replace('/*__INLINE_APP__*/', () => safeScript(appJs));
 
 fs.writeFileSync(OUT, html, 'utf8');
