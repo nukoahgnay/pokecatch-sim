@@ -331,10 +331,32 @@ function extractGameData(G, win, build) {
     };
   }
 
-  // 5. 异常状态
+  // 5. 异常状态（动态探测全 18 属性免疫表，自动同步如 v0.6.30 电系免疫麻痹等更新）
+  const typeSampleId = {};
+  for (const mon of G.POKEDEX) {
+    if (mon.types?.length === 1 && !typeSampleId[mon.types[0]]) typeSampleId[mon.types[0]] = mon.id;
+  }
+  const detectedImmune = {};
+  for (const stKey of ['burn', 'poison', 'freeze', 'paralysis', 'sleep', 'confusion']) {
+    const imm = [];
+    if (typeof G.STATUS?.canGet === 'function') {
+      for (const tp of Object.keys(G.TYPES || {})) {
+        const sid = typeSampleId[tp];
+        if (sid && !G.STATUS.canGet({ id: sid }, stKey)) imm.push(tp);
+      }
+    }
+    detectedImmune[stKey] = imm;
+  }
   const status = {
     moves: { ...G.STATUS.MOVES },
-    immune: { burn: ['fire'], poison: ['poison', 'steel'], freeze: ['ice'], paralysis: [], sleep: [], confusion: [] },
+    immune: {
+      burn: detectedImmune.burn.length ? detectedImmune.burn : ['fire'],
+      poison: detectedImmune.poison.length ? detectedImmune.poison : ['poison', 'steel'],
+      freeze: detectedImmune.freeze.length ? detectedImmune.freeze : ['ice'],
+      paralysis: detectedImmune.paralysis.length ? detectedImmune.paralysis : ['electric'],
+      sleep: detectedImmune.sleep,
+      confusion: detectedImmune.confusion,
+    },
     cap: { status: 75, damaging: 30, signature: 75 },
     signature: ['spore', 'sacred-fire', 'nuzzle', 'zap-cannon', 'inferno', 'dynamic-punch'],
     fx: C.STATUS_FX,
@@ -681,6 +703,7 @@ function extractGameData(G, win, build) {
         LEGENDS: C.ELITE.LEGENDS,
         LEAGUE: C.ELITE.LEAGUE,
         REWARDS: C.ELITE.REWARDS || null,
+        MEGA_REWARDS: C.MEGA_RAID?.REWARDS || null,
         CHROMA: C.ELITE.CHROMA || null,
       },
       STALL_ROUNDS: C.STALL_ROUNDS,
@@ -702,6 +725,7 @@ function extractGameData(G, win, build) {
     tower: {
       SIZE: C.TOWER.SIZE,
       MARGIN: C.TOWER.MARGIN,
+      ABOVE: C.TOWER.ABOVE ?? null,
       LEVEL_START: C.TOWER.LEVEL_START,
       LEVEL_STEP: C.TOWER.LEVEL_STEP,
       LEVEL_MAX: C.TOWER.LEVEL_MAX,

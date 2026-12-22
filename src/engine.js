@@ -3321,7 +3321,7 @@
       return cx.caught ? 2 : cx.won ? 1 : 0;
     }
 
-    // 1:1 复刻游戏 LegendZones.chromaStage：0=未解锁E5, 1=待过✦战(仅普通神兽), 2=待1%抓闪, 3=已捕获异色
+    // 1:1 复刻 v0.6.291+ 游戏 LegendZones.chromaStage：0=未解锁E5, 2=待1%抓闪（过E5直接开启）, 3=已捕获异色
     function bossChromaStage(boss, save) {
       if (!boss || boss.noElite || boss.wb) return 0;
       const cx = save?.elite?.[boss.zoneId]?.cx;
@@ -3329,7 +3329,7 @@
       if (boss.mega) {
         return cx?.caught ? 3 : cleared >= 5 ? 2 : 0;
       }
-      return cx?.caught ? 3 : cx?.won ? 2 : cleared >= 5 ? 1 : 0;
+      return cx?.caught ? 3 : (cx?.won || cleared >= 5) ? 2 : 0;
     }
 
     const ELITE_ITEM_TIERS = { '487:1': 1, '720:1': 1, '649:1': 1, '649:2': 1, '649:3': 1, '649:4': 1 };
@@ -3339,8 +3339,8 @@
       if (rec?.got && typeof rec.got === 'object') return rec.got;
       if (rec && (rec.t || 0) > 0) {
         const legacyMap = boss.mega
-          ? { 1: 'capture', 2: 'gem', 3: 'frame', 4: 'gem', 5: 'gem' }
-          : { 1: 'gem', 2: 'gem', 3: 'frame', 4: 'gem', 5: 'frame' };
+          ? (C.ELITE?.MEGA_REWARDS || { 1: 'gem', 2: 'gem', 3: 'frame', 4: 'gem', 5: 'gem' })
+          : (C.ELITE?.REWARDS || { 1: 'gem', 2: 'gem', 3: 'gem', 4: 'gem', 5: 'frame' });
         const got = {};
         for (let k = 1; k <= Math.min(5, rec.t); k++) {
           got[k] = (!boss.mega && ELITE_ITEM_TIERS[`${boss.zoneId}:${k}`]) ? 'item' : legacyMap[k];
@@ -3351,13 +3351,14 @@
     }
 
     // 返回该神兽/周二超级首领当前存档仍可领取宝石的阶数列表（默认包含第一+第二属性宝石）
+    // v0.6.245+ 周二传说超级团战 E1/E2/E4 给主属性至尊宝石(:4)，E5 给副属性至尊宝石(:4)，E3 给头像框
     function bossUnclaimedGemTiers(boss, save, primaryOnly = false) {
       if (!boss || boss.noElite || boss.wb) return [];
       const ts = DEX[boss.foeId]?.types || [];
       if (!ts.length) return [];
       const got = resolveEliteGotMap(boss, save);
       const out = [];
-      const gemTiers = boss.mega ? [2, 4, 5] : [1, 2, 3, 4];
+      const gemTiers = boss.mega ? [1, 2, 4, 5] : [1, 2, 3, 4];
       const gemTier = boss.mega ? 4 : 3;
       for (const t of gemTiers) {
         if (!boss.mega && ELITE_ITEM_TIERS[`${boss.zoneId}:${t}`]) continue;
@@ -3371,7 +3372,7 @@
       return out;
     }
 
-    // 统一返回该 Boss 当前存档所有未完成奖励（宝石[主+副属性/至尊]、专属道具、Mega 首通捕捉、头像框、✦异色挑战与捕捉）
+    // 统一返回该 Boss 当前存档所有未完成奖励（宝石[主+副属性/至尊]、专属道具、Mega 普通捕捉、头像框、✦异色捕捉）
     function bossUnclaimedRewards(boss, save) {
       if (!boss || boss.noElite || boss.wb) {
         return { gems: [], items: [], capture: false, frame: false, chroma: { stage: 0, needed: false }, hasAny: false };
@@ -3384,7 +3385,8 @@
           if (ELITE_ITEM_TIERS[`${boss.zoneId}:${t}`] && got[t] !== 'item') items.push(t);
         }
       }
-      const capture = !!boss.mega && got[1] !== 'capture';
+      const hasDex = !!(save?.raw?.dex && save.raw.dex[boss.zoneId]);
+      const capture = !!boss.mega && !hasDex && got[1] !== 'capture';
       const frameTier = boss.mega ? 3 : 5;
       const frame = got[frameTier] !== 'frame';
       const chromaStage = bossChromaStage(boss, save);

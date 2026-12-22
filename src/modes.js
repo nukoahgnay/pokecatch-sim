@@ -1980,8 +1980,8 @@
       return deduped;
     }
 
-    // 1:1 复刻对战塔单层战斗（动态 6 宠窗口全箱补位 + 30% 2v2 双打 + 实时阿尔宙斯切板 + autoSwitch + 多段攻击）
-    function fightTowerFloor(allies, minLv, enemies, rng) {
+    // 1:1 复刻对战塔单层战斗（动态 6 宠窗口全箱补位 + v0.6.30 超等级保护替补 ABOVE + 30% 2v2 双打 + 实时阿尔宙斯切板 + autoSwitch + 多段攻击）
+    function fightTowerFloor(allies, minLv, maxLv, enemies, rng) {
       const cn = C.ENEMY_DAMAGE.trainer ?? 0.9;
       const moveChance = ST.moveChance ?? 0.3;
       const resStep = ST.resist?.STEP ?? 0.6;
@@ -2115,14 +2115,29 @@
         }
       };
 
-      // 动态获取当前仍在场且满足等级的前 6 只合格宝可梦（1:1 复刻 a.Tower.team()）
+      // 动态获取当前仍在场且满足等级的前 6 只合格宝可梦（1:1 复刻 v0.6.30 a.Tower.L()：
+      // 优先派 minLv <= level <= maxLv 的同档位宠，超过 maxLv = foeLv + ABOVE 的主力暂留后备席防前期吃异常；
+      // 同档位不足 6 只时，超等级宠按等级升序 → 面板升序补位）
       const getWindow = () => {
-        const w = [];
-        for (let i = 0; i < allies.length && w.length < C.TEAM_SIZE; i++) {
+        const inBand = [];
+        const over = [];
+        for (let i = 0; i < allies.length; i++) {
           const a = allies[i];
-          if (a.hp > 0 && a.level >= minLv) w.push(a);
+          if (a.hp <= 0 || a.level < minLv) continue;
+          if (a.level <= maxLv) {
+            inBand.push(a);
+            if (inBand.length >= C.TEAM_SIZE) return inBand;
+          } else {
+            over.push(a);
+          }
         }
-        return w;
+        if (over.length) {
+          over.sort((a, b) => (a.level - b.level) || (a._statTotal - b._statTotal));
+          for (let i = 0; i < over.length && inBand.length < C.TEAM_SIZE; i++) {
+            inBand.push(over[i]);
+          }
+        }
+        return inBand;
       };
 
       for (let i = 0; i < enemies.length; i++) enemies[i]._idx = i;
@@ -2231,9 +2246,12 @@
         if (!queue.length) {
           turn++;
           if (++calm > C.STALL_ROUNDS || turn > C.MAX_ROUNDS) {
+            // 1:1 复刻 v0.6.30 僵局残血比：含已倒下席位（按满编 6 槽折算）
             const w = getWindow();
-            const aRatio = w.reduce((s, m) => s + m.hp, 0) / Math.max(1, w.reduce((s, m) => s + m.maxHp, 0));
-            const eRatio = enemies.reduce((s, m) => s + m.hp, 0) / Math.max(1, enemies.reduce((s, m) => s + m.maxHp, 0));
+            const wMax = w.reduce((s, m) => s + m.maxHp, 0);
+            const aDen = wMax * Math.max(C.TEAM_SIZE, w.length) / Math.max(1, w.length);
+            const aRatio = w.reduce((s, m) => s + Math.max(0, m.hp), 0) / Math.max(1, aDen);
+            const eRatio = enemies.reduce((s, m) => s + Math.max(0, m.hp), 0) / Math.max(1, enemies.reduce((s, m) => s + m.maxHp, 0));
             return { won: aRatio > eRatio, participated };
           }
           sendIn();
@@ -2396,7 +2414,9 @@
       let failEnemies = [];
 
       for (let fl = 1; fl <= maxFloor; fl++) {
-        const minLv = towerLevelOf(fl) - TW.MARGIN;
+        const foeLv = towerLevelOf(fl);
+        const minLv = foeLv - TW.MARGIN;
+        const maxLv = TW.ABOVE == null ? Infinity : foeLv + TW.ABOVE;
         // 清理每层开战前混乱状态，并检查是否还有任何合格存活宝可梦
         let hasAny = false;
         for (let i = 0; i < allies.length; i++) {
@@ -2416,7 +2436,7 @@
           if (allies[i].hp > 0) preHpMap.set(allies[i], allies[i].hp);
         }
 
-        const { won, participated } = fightTowerFloor(allies, minLv, enemies, rng);
+        const { won, participated } = fightTowerFloor(allies, minLv, maxLv, enemies, rng);
 
         for (const a of participated) {
           const prevHp = preHpMap.get(a) || 0;
