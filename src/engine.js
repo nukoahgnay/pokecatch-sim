@@ -247,15 +247,29 @@
 
     let shinyDexRaw = null;
     let shinyDexCache = Object.create(null);
-    let shinyDexOverride = 'auto'; // 'auto'（存档读真实异色图鉴，模板按 SHINY_STAT_BONUS）| 'max20' | 'legacy10'
+    let shinyDexOverride = 'auto'; // 'auto'（存档读真实异色图鉴，模板按 SHINY_STAT_BONUS）| 'max20' | 'legacy10' | 'custom'
+    let shinyCustomBonus = 0.14;   // 自定义闪光加成（0..1，默认 +14%）
 
     function setShinyDexSave(saveRaw) {
       shinyDexRaw = saveRaw && typeof saveRaw === 'object' ? saveRaw : null;
       shinyDexCache = Object.create(null);
     }
 
-    function setShinyDexOverride(mode) {
+    function setShinyCustomPct(pct) {
+      const n = Number(pct);
+      const clamped = Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 10;
+      shinyCustomBonus = clamped / 100;
+      shinyDexCache = Object.create(null);
+    }
+
+    function setShinyDexOverride(mode, customPct) {
+      if (typeof mode === 'string' && mode.startsWith('custom:')) {
+        shinyDexOverride = 'custom';
+        setShinyCustomPct(mode.slice(7));
+        return;
+      }
       shinyDexOverride = mode || 'auto';
+      if (customPct != null) setShinyCustomPct(customPct);
       shinyDexCache = Object.create(null);
     }
 
@@ -300,11 +314,13 @@
       if (!C.SHINY_DEX?.ON) return C.SHINY_STAT_BONUS || 0.1;
       if (mon._shinyBonus != null) return mon._shinyBonus;
       if (mon._source === 'tpl') {
+        if (shinyDexOverride === 'custom') return shinyCustomBonus;
         if (shinyDexOverride === 'max20') return C.SHINY_DEX.MAX ?? 0.2;
         if (shinyDexOverride === 'legacy10') return C.SHINY_STAT_BONUS || 0.1;
         if (shinyDexRaw?.dex) return shinyDexInfo(shinyRegionOf(mon.id)).bonus;
         return C.SHINY_STAT_BONUS || 0.1;
       }
+      if (shinyDexOverride === 'custom') return shinyCustomBonus;
       if (shinyDexOverride === 'max20') return C.SHINY_DEX.MAX ?? 0.2;
       if (shinyDexOverride === 'legacy10') return C.SHINY_STAT_BONUS || 0.1;
       if (shinyDexRaw?.dex) {
@@ -3698,6 +3714,7 @@
       tasteSummary,
       setShinyDexSave,
       setShinyDexOverride,
+      setShinyCustomPct,
       shinyDexInfo,
       shinyBonusOf,
       isMegaMon,

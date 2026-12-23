@@ -35,6 +35,7 @@
         id: m.id,
         level: m.level,
         shiny: !!m.shiny,
+        ...(m._shinyBonus != null ? { _shinyBonus: m._shinyBonus } : {}),
         rank: engine.rankOf(m),
         taste: m.taste ? JSON.parse(JSON.stringify(m.taste)) : null,
         ban: Array.isArray(m.ban) && m.ban.length ? [...m.ban] : null,

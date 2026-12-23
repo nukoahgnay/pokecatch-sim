@@ -34,11 +34,17 @@
         <option value="all100">等级：全盒子按Lv.100</option>
         <option value="real">等级：严格按存档实时等级</option>
       </select>
-      <select id="global-shiny-mode" title="v0.6+ 地区异色图鉴加成：按所属地区异色图鉴完成度每 10% 加 +2%，最高 +20%">
+      <select id="global-shiny-mode" title="v0.6+ 地区异色图鉴加成：按所属地区异色图鉴完成度每 10% 加 +2%，最高 +20%；也支持自定义加成数值">
         <option value="auto" selected>闪光：按存档异色图鉴(0~+20%)</option>
         <option value="max20">闪光：异色图鉴拉满(+20%)</option>
         <option value="legacy10">闪光：固定(+10%)</option>
+        <option value="custom">闪光：自定义加成(%)</option>
       </select>
+      <span class="shiny-custom-wrap" id="global-shiny-custom-wrap" hidden title="自定义所有闪光宝可梦的全属性加成百分比（0%～100%）">
+        <span class="muted">闪光+</span>
+        <input type="number" id="global-shiny-custom-pct" min="0" max="100" step="1" value="14" />
+        <span class="muted">%</span>
+      </span>
       <span class="pill" id="save-pill">未导入存档</span>
       <button class="btn accent" id="btn-paste-import" title="直接读取剪贴板导入存档（也可在页面任意位置按 Ctrl+V）">📋 一键剪贴板导入</button>
       <button class="btn primary" id="btn-open-import">导入 / 书签教程</button>

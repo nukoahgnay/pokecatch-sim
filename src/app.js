@@ -21,7 +21,8 @@
     save: null,
     box: [],
     lvMode: 'rank100',    // 'rank100'（已转生R1+按100级）| 'all100'（全盒子按100级）| 'real'（严格实时等级）
-    shinyMode: 'auto',    // 'auto'（按存档地区异色图鉴 0~+20%）| 'max20'（拉满 +20%）| 'legacy10'（固定 +10%）
+    shinyMode: 'auto',    // 'auto'（按存档地区异色图鉴 0~+20%）| 'max20'（拉满 +20%）| 'legacy10'（固定 +10%）| 'custom'（自定义百分比）
+    shinyCustomPct: 14,   // 全局自定义闪光加成百分比（0..100）
     targetKindFilter: 'all', // 'all' | 'boss' | 'league'
     targetGemFilter: 'all',  // 'all' | 传说宝石属性 key
     targetOnlyUnlocked: false,
@@ -162,6 +163,7 @@
       level: m.level ?? 100,
       _origLevel: m._origLevel,
       shiny: !!m.shiny,
+      ...(m._shinyBonus != null ? { _shinyBonus: m._shinyBonus } : {}),
       rank: engine.rankOf(m),
       taste: m.taste ? JSON.parse(JSON.stringify(m.taste)) : null,
       ban: Array.isArray(m.ban) && m.ban.length ? [...m.ban] : null,
@@ -706,7 +708,7 @@
               ${spec.types.map(typeChipHtml).join('')}
               <span class="tag">${esc(lvBadgeText(m))}</span>
               <span class="tag rank">R${engine.rankOf(m)}</span>
-              ${m.shiny ? '<span class="tag shiny">★闪</span>' : ''}
+              ${m.shiny ? `<span class="tag shiny" title="${m._shinyBonus != null ? '单宠自定义闪光加成' : '当前生效的闪光全属性加成'}">★闪+${Math.round((engine.shinyBonusOf(m) || 0) * 1000) / 10}%</span>` : ''}
               ${spec.legend ? '<span class="tag legend">神兽</span>' : ''}
               ${megaSwapBadgeHtml(m)}
               ${m.ban?.length ? `<span class="tag ban">禁${m.ban.length}招</span>` : ''}
@@ -1623,7 +1625,7 @@
           <div class="slot-tags">
             <span class="tag">${esc(lvBadgeText(m))}</span>
             ${rk ? `<span class="tag rank">R${rk}</span>` : ''}
-            ${m.shiny ? '<span class="tag shiny">★闪</span>' : ''}
+            ${m.shiny ? `<span class="tag shiny" title="${m._shinyBonus != null ? '单宠自定义闪光加成' : '当前生效的闪光全属性加成'}">★闪+${Math.round((engine.shinyBonusOf(m) || 0) * 1000) / 10}%</span>` : ''}
             ${megaSwapBadgeHtml(m)}
             ${tasteTxt !== '无味' ? `<span class="tag">${esc(tasteTxt)}</span>` : ''}
             ${m.ban?.length ? `<span class="tag ban">禁${m.ban.length}招</span>` : ''}
@@ -2581,11 +2583,13 @@
         : `<span class="tag">替补→换${esc(DEX[it.replaced?.id]?.name || '')}</span>`;
     };
     const canApplyToSim = !!(r.targetMeta && (r.goal === 'elite-boss' || r.goal === 'elite-league'));
-    const shinyModeHint = state.shinyDexMode === 'max20'
-      ? '满闪图鉴 +20%'
-      : state.shinyDexMode === 'legacy10'
-        ? '固定 +10%'
-        : '按地区异色图鉴 0~+20%';
+    const shinyModeHint = state.shinyMode === 'custom'
+      ? `自定义 +${state.shinyCustomPct}%`
+      : state.shinyMode === 'max20'
+        ? '满闪图鉴 +20%'
+        : state.shinyMode === 'legacy10'
+          ? '固定 +10%'
+          : '按地区异色图鉴 0~+20%';
 
     wrap.innerHTML = `
       <div class="panel">
@@ -3071,7 +3075,11 @@
         </label>
         <label class="chk" style="grid-column:1/-1;">
           <input type="checkbox" id="ed-shiny" ${m.shiny ? 'checked' : ''} />
-          <span>闪光宝可梦（按地区异色图鉴 +0%~+20% 全属性，普通模式不涨气场 Aura）</span>
+          <span>闪光宝可梦（普通模式不涨气场 Aura）</span>
+        </label>
+        <label class="field" style="grid-column:1/-1;" id="ed-shiny-pct-wrap">
+          <span>单宠自定义闪光加成 %（留空则跟随顶部全局设置：当前 +${Math.round((engine.shinyBonusOf({ ...m, shiny: true, _shinyBonus: undefined }) || 0) * 1000) / 10}%）</span>
+          <input type="number" id="ed-shiny-pct" min="0" max="100" step="0.5" placeholder="留空 = 跟随全局（如填 16 表示该宠按 +16% 计算）" value="${m._shinyBonus != null ? Math.round(m._shinyBonus * 1000) / 10 : ''}" ${m.shiny ? '' : 'disabled'} />
         </label>
       </div>
 
@@ -3124,6 +3132,12 @@
     };
     bindBanChips();
 
+    if ($('#ed-shiny') && $('#ed-shiny-pct')) {
+      $('#ed-shiny').addEventListener('change', () => {
+        $('#ed-shiny-pct').disabled = !$('#ed-shiny').checked;
+      });
+    }
+
     if ($('#ed-mega-form')) {
       $('#ed-mega-form').addEventListener('change', () => {
         const nextId = Number($('#ed-mega-form').value);
@@ -3157,12 +3171,25 @@
           : state.team;
     const m = arr[state.editSlotIdx];
     if (!m) return;
+    if ($('#ed-shiny') && $('#ed-shiny-pct')) {
+      $('#ed-shiny').addEventListener('change', () => {
+        $('#ed-shiny-pct').disabled = !$('#ed-shiny').checked;
+      });
+    }
+
     if ($('#ed-mega-form')) {
       applyMegaFormChange(m, Number($('#ed-mega-form').value));
     }
     m.level = Math.max(1, Math.min(100, Math.round(Number($('#ed-level').value) || 100)));
     m.rank = Number($('#ed-rank').value) || 0;
     m.shiny = $('#ed-shiny').checked;
+    const rawShinyPct = $('#ed-shiny-pct')?.value?.trim();
+    if (m.shiny && rawShinyPct !== '' && rawShinyPct != null && Number.isFinite(Number(rawShinyPct))) {
+      const clampedPct = Math.max(0, Math.min(100, Number(rawShinyPct)));
+      m._shinyBonus = clampedPct / 100;
+    } else {
+      delete m._shinyBonus;
+    }
 
     const hate = $('#ed-hate').value;
     if (!hate) {
@@ -3248,18 +3275,37 @@
       btn.addEventListener('click', () => switchView(btn.dataset.view));
     });
 
-    // 全局异色图鉴加成策略（v0.6.0 地区异色图鉴 +0%~+20%）
-    $('#global-shiny-mode')?.addEventListener('change', (e) => {
-      state.shinyMode = e.target.value;
-      engine.setShinyDexOverride(state.shinyMode);
+    // 全局异色图鉴加成策略（v0.6.0 地区异色图鉴 +0%~+20%，或手动自定义百分比）
+    const applyGlobalShinyUI = () => {
+      const wrap = $('#global-shiny-custom-wrap');
+      if (wrap) wrap.hidden = state.shinyMode !== 'custom';
+      engine.setShinyDexOverride(state.shinyMode, state.shinyCustomPct);
       state.lastSim = null;
       state.lastAuto = null;
       invalidateScoreCache();
       renderTeamSlots();
+      renderCustomSlots();
       renderTargetDetail();
       renderPicker();
       renderSimResult();
       renderAutoResults();
+    };
+    $('#global-shiny-mode')?.addEventListener('change', (e) => {
+      state.shinyMode = e.target.value;
+      applyGlobalShinyUI();
+    });
+    const onCustomShinyPctChange = (e) => {
+      const v = Number(e.target.value);
+      if (!Number.isFinite(v)) return;
+      state.shinyCustomPct = Math.max(0, Math.min(100, v));
+      if (state.shinyMode === 'custom') applyGlobalShinyUI();
+    };
+    $('#global-shiny-custom-pct')?.addEventListener('input', onCustomShinyPctChange);
+    $('#global-shiny-custom-pct')?.addEventListener('change', (e) => {
+      const v = Number(e.target.value);
+      state.shinyCustomPct = Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 10;
+      e.target.value = String(state.shinyCustomPct);
+      if (state.shinyMode === 'custom') applyGlobalShinyUI();
     });
 
     // 全局等级策略（解决转生重置为 Lv.5 导致结果失真）

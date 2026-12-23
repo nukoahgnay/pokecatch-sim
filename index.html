@@ -62,6 +62,23 @@ button, a, select, input, summary { touch-action: manipulation; }
 .brand h1 { margin: 0; font-size: 15.5px; font-weight: 700; letter-spacing: 0.2px; }
 .brand .sub { font-size: 11.5px; color: var(--muted); margin-top: 1px; }
 .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.shiny-custom-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: rgba(245, 185, 66, 0.12);
+  border: 1px solid rgba(245, 185, 66, 0.38);
+  font-size: 12px;
+}
+.shiny-custom-wrap input {
+  width: 58px;
+  padding: 3px 6px;
+  text-align: center;
+  font-weight: 700;
+  color: #ffd670;
+}
 
 .nav-tabs { display: flex; gap: 6px; background: rgba(255,255,255,0.04); padding: 4px; border-radius: 10px; border: 1px solid var(--border); }
 .nav-tab {
@@ -775,6 +792,14 @@ textarea { width: 100%; resize: vertical; font-family: ui-monospace, Consolas, m
     max-width: 100%;
     text-overflow: ellipsis;
   }
+  .top-actions .shiny-custom-wrap {
+    grid-column: 1 / -1;
+    justify-content: center;
+    padding: 4px 10px;
+  }
+  .top-actions .shiny-custom-wrap input {
+    width: 78px;
+  }
   .top-actions .pill {
     grid-column: 1 / -1;
     text-align: center;
@@ -1124,11 +1149,17 @@ textarea { width: 100%; resize: vertical; font-family: ui-monospace, Consolas, m
         <option value="all100">等级：全盒子按Lv.100</option>
         <option value="real">等级：严格按存档实时等级</option>
       </select>
-      <select id="global-shiny-mode" title="v0.6+ 地区异色图鉴加成：按所属地区异色图鉴完成度每 10% 加 +2%，最高 +20%">
+      <select id="global-shiny-mode" title="v0.6+ 地区异色图鉴加成：按所属地区异色图鉴完成度每 10% 加 +2%，最高 +20%；也支持自定义加成数值">
         <option value="auto" selected>闪光：按存档异色图鉴(0~+20%)</option>
         <option value="max20">闪光：异色图鉴拉满(+20%)</option>
         <option value="legacy10">闪光：固定(+10%)</option>
+        <option value="custom">闪光：自定义加成(%)</option>
       </select>
+      <span class="shiny-custom-wrap" id="global-shiny-custom-wrap" hidden title="自定义所有闪光宝可梦的全属性加成百分比（0%～100%）">
+        <span class="muted">闪光+</span>
+        <input type="number" id="global-shiny-custom-pct" min="0" max="100" step="1" value="14" />
+        <span class="muted">%</span>
+      </span>
       <span class="pill" id="save-pill">未导入存档</span>
       <button class="btn accent" id="btn-paste-import" title="直接读取剪贴板导入存档（也可在页面任意位置按 Ctrl+V）">📋 一键剪贴板导入</button>
       <button class="btn primary" id="btn-open-import">导入 / 书签教程</button>
@@ -2077,15 +2108,29 @@ window.PC_GAME_DATA = {"meta":{"build":"3d4b31f6fd","syncedAt":"2026-12-23T06:16
 
     let shinyDexRaw = null;
     let shinyDexCache = Object.create(null);
-    let shinyDexOverride = 'auto'; // 'auto'（存档读真实异色图鉴，模板按 SHINY_STAT_BONUS）| 'max20' | 'legacy10'
+    let shinyDexOverride = 'auto'; // 'auto'（存档读真实异色图鉴，模板按 SHINY_STAT_BONUS）| 'max20' | 'legacy10' | 'custom'
+    let shinyCustomBonus = 0.14;   // 自定义闪光加成（0..1，默认 +14%）
 
     function setShinyDexSave(saveRaw) {
       shinyDexRaw = saveRaw && typeof saveRaw === 'object' ? saveRaw : null;
       shinyDexCache = Object.create(null);
     }
 
-    function setShinyDexOverride(mode) {
+    function setShinyCustomPct(pct) {
+      const n = Number(pct);
+      const clamped = Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 10;
+      shinyCustomBonus = clamped / 100;
+      shinyDexCache = Object.create(null);
+    }
+
+    function setShinyDexOverride(mode, customPct) {
+      if (typeof mode === 'string' && mode.startsWith('custom:')) {
+        shinyDexOverride = 'custom';
+        setShinyCustomPct(mode.slice(7));
+        return;
+      }
       shinyDexOverride = mode || 'auto';
+      if (customPct != null) setShinyCustomPct(customPct);
       shinyDexCache = Object.create(null);
     }
 
@@ -2130,11 +2175,13 @@ window.PC_GAME_DATA = {"meta":{"build":"3d4b31f6fd","syncedAt":"2026-12-23T06:16
       if (!C.SHINY_DEX?.ON) return C.SHINY_STAT_BONUS || 0.1;
       if (mon._shinyBonus != null) return mon._shinyBonus;
       if (mon._source === 'tpl') {
+        if (shinyDexOverride === 'custom') return shinyCustomBonus;
         if (shinyDexOverride === 'max20') return C.SHINY_DEX.MAX ?? 0.2;
         if (shinyDexOverride === 'legacy10') return C.SHINY_STAT_BONUS || 0.1;
         if (shinyDexRaw?.dex) return shinyDexInfo(shinyRegionOf(mon.id)).bonus;
         return C.SHINY_STAT_BONUS || 0.1;
       }
+      if (shinyDexOverride === 'custom') return shinyCustomBonus;
       if (shinyDexOverride === 'max20') return C.SHINY_DEX.MAX ?? 0.2;
       if (shinyDexOverride === 'legacy10') return C.SHINY_STAT_BONUS || 0.1;
       if (shinyDexRaw?.dex) {
@@ -5528,6 +5575,7 @@ window.PC_GAME_DATA = {"meta":{"build":"3d4b31f6fd","syncedAt":"2026-12-23T06:16
       tasteSummary,
       setShinyDexSave,
       setShinyDexOverride,
+      setShinyCustomPct,
       shinyDexInfo,
       shinyBonusOf,
       isMegaMon,
@@ -8407,6 +8455,7 @@ window.PC_GAME_DATA = {"meta":{"build":"3d4b31f6fd","syncedAt":"2026-12-23T06:16
         id: m.id,
         level: m.level,
         shiny: !!m.shiny,
+        ...(m._shinyBonus != null ? { _shinyBonus: m._shinyBonus } : {}),
         rank: engine.rankOf(m),
         taste: m.taste ? JSON.parse(JSON.stringify(m.taste)) : null,
         ban: Array.isArray(m.ban) && m.ban.length ? [...m.ban] : null,
@@ -9689,7 +9738,8 @@ window.PC_GAME_DATA = {"meta":{"build":"3d4b31f6fd","syncedAt":"2026-12-23T06:16
     save: null,
     box: [],
     lvMode: 'rank100',    // 'rank100'（已转生R1+按100级）| 'all100'（全盒子按100级）| 'real'（严格实时等级）
-    shinyMode: 'auto',    // 'auto'（按存档地区异色图鉴 0~+20%）| 'max20'（拉满 +20%）| 'legacy10'（固定 +10%）
+    shinyMode: 'auto',    // 'auto'（按存档地区异色图鉴 0~+20%）| 'max20'（拉满 +20%）| 'legacy10'（固定 +10%）| 'custom'（自定义百分比）
+    shinyCustomPct: 14,   // 全局自定义闪光加成百分比（0..100）
     targetKindFilter: 'all', // 'all' | 'boss' | 'league'
     targetGemFilter: 'all',  // 'all' | 传说宝石属性 key
     targetOnlyUnlocked: false,
@@ -9830,6 +9880,7 @@ window.PC_GAME_DATA = {"meta":{"build":"3d4b31f6fd","syncedAt":"2026-12-23T06:16
       level: m.level ?? 100,
       _origLevel: m._origLevel,
       shiny: !!m.shiny,
+      ...(m._shinyBonus != null ? { _shinyBonus: m._shinyBonus } : {}),
       rank: engine.rankOf(m),
       taste: m.taste ? JSON.parse(JSON.stringify(m.taste)) : null,
       ban: Array.isArray(m.ban) && m.ban.length ? [...m.ban] : null,
@@ -10374,7 +10425,7 @@ window.PC_GAME_DATA = {"meta":{"build":"3d4b31f6fd","syncedAt":"2026-12-23T06:16
               ${spec.types.map(typeChipHtml).join('')}
               <span class="tag">${esc(lvBadgeText(m))}</span>
               <span class="tag rank">R${engine.rankOf(m)}</span>
-              ${m.shiny ? '<span class="tag shiny">★闪</span>' : ''}
+              ${m.shiny ? `<span class="tag shiny" title="${m._shinyBonus != null ? '单宠自定义闪光加成' : '当前生效的闪光全属性加成'}">★闪+${Math.round((engine.shinyBonusOf(m) || 0) * 1000) / 10}%</span>` : ''}
               ${spec.legend ? '<span class="tag legend">神兽</span>' : ''}
               ${megaSwapBadgeHtml(m)}
               ${m.ban?.length ? `<span class="tag ban">禁${m.ban.length}招</span>` : ''}
@@ -11291,7 +11342,7 @@ window.PC_GAME_DATA = {"meta":{"build":"3d4b31f6fd","syncedAt":"2026-12-23T06:16
           <div class="slot-tags">
             <span class="tag">${esc(lvBadgeText(m))}</span>
             ${rk ? `<span class="tag rank">R${rk}</span>` : ''}
-            ${m.shiny ? '<span class="tag shiny">★闪</span>' : ''}
+            ${m.shiny ? `<span class="tag shiny" title="${m._shinyBonus != null ? '单宠自定义闪光加成' : '当前生效的闪光全属性加成'}">★闪+${Math.round((engine.shinyBonusOf(m) || 0) * 1000) / 10}%</span>` : ''}
             ${megaSwapBadgeHtml(m)}
             ${tasteTxt !== '无味' ? `<span class="tag">${esc(tasteTxt)}</span>` : ''}
             ${m.ban?.length ? `<span class="tag ban">禁${m.ban.length}招</span>` : ''}
@@ -12249,11 +12300,13 @@ window.PC_GAME_DATA = {"meta":{"build":"3d4b31f6fd","syncedAt":"2026-12-23T06:16
         : `<span class="tag">替补→换${esc(DEX[it.replaced?.id]?.name || '')}</span>`;
     };
     const canApplyToSim = !!(r.targetMeta && (r.goal === 'elite-boss' || r.goal === 'elite-league'));
-    const shinyModeHint = state.shinyDexMode === 'max20'
-      ? '满闪图鉴 +20%'
-      : state.shinyDexMode === 'legacy10'
-        ? '固定 +10%'
-        : '按地区异色图鉴 0~+20%';
+    const shinyModeHint = state.shinyMode === 'custom'
+      ? `自定义 +${state.shinyCustomPct}%`
+      : state.shinyMode === 'max20'
+        ? '满闪图鉴 +20%'
+        : state.shinyMode === 'legacy10'
+          ? '固定 +10%'
+          : '按地区异色图鉴 0~+20%';
 
     wrap.innerHTML = `
       <div class="panel">
@@ -12739,7 +12792,11 @@ window.PC_GAME_DATA = {"meta":{"build":"3d4b31f6fd","syncedAt":"2026-12-23T06:16
         </label>
         <label class="chk" style="grid-column:1/-1;">
           <input type="checkbox" id="ed-shiny" ${m.shiny ? 'checked' : ''} />
-          <span>闪光宝可梦（按地区异色图鉴 +0%~+20% 全属性，普通模式不涨气场 Aura）</span>
+          <span>闪光宝可梦（普通模式不涨气场 Aura）</span>
+        </label>
+        <label class="field" style="grid-column:1/-1;" id="ed-shiny-pct-wrap">
+          <span>单宠自定义闪光加成 %（留空则跟随顶部全局设置：当前 +${Math.round((engine.shinyBonusOf({ ...m, shiny: true, _shinyBonus: undefined }) || 0) * 1000) / 10}%）</span>
+          <input type="number" id="ed-shiny-pct" min="0" max="100" step="0.5" placeholder="留空 = 跟随全局（如填 16 表示该宠按 +16% 计算）" value="${m._shinyBonus != null ? Math.round(m._shinyBonus * 1000) / 10 : ''}" ${m.shiny ? '' : 'disabled'} />
         </label>
       </div>
 
@@ -12792,6 +12849,12 @@ window.PC_GAME_DATA = {"meta":{"build":"3d4b31f6fd","syncedAt":"2026-12-23T06:16
     };
     bindBanChips();
 
+    if ($('#ed-shiny') && $('#ed-shiny-pct')) {
+      $('#ed-shiny').addEventListener('change', () => {
+        $('#ed-shiny-pct').disabled = !$('#ed-shiny').checked;
+      });
+    }
+
     if ($('#ed-mega-form')) {
       $('#ed-mega-form').addEventListener('change', () => {
         const nextId = Number($('#ed-mega-form').value);
@@ -12825,12 +12888,25 @@ window.PC_GAME_DATA = {"meta":{"build":"3d4b31f6fd","syncedAt":"2026-12-23T06:16
           : state.team;
     const m = arr[state.editSlotIdx];
     if (!m) return;
+    if ($('#ed-shiny') && $('#ed-shiny-pct')) {
+      $('#ed-shiny').addEventListener('change', () => {
+        $('#ed-shiny-pct').disabled = !$('#ed-shiny').checked;
+      });
+    }
+
     if ($('#ed-mega-form')) {
       applyMegaFormChange(m, Number($('#ed-mega-form').value));
     }
     m.level = Math.max(1, Math.min(100, Math.round(Number($('#ed-level').value) || 100)));
     m.rank = Number($('#ed-rank').value) || 0;
     m.shiny = $('#ed-shiny').checked;
+    const rawShinyPct = $('#ed-shiny-pct')?.value?.trim();
+    if (m.shiny && rawShinyPct !== '' && rawShinyPct != null && Number.isFinite(Number(rawShinyPct))) {
+      const clampedPct = Math.max(0, Math.min(100, Number(rawShinyPct)));
+      m._shinyBonus = clampedPct / 100;
+    } else {
+      delete m._shinyBonus;
+    }
 
     const hate = $('#ed-hate').value;
     if (!hate) {
@@ -12916,18 +12992,37 @@ window.PC_GAME_DATA = {"meta":{"build":"3d4b31f6fd","syncedAt":"2026-12-23T06:16
       btn.addEventListener('click', () => switchView(btn.dataset.view));
     });
 
-    // 全局异色图鉴加成策略（v0.6.0 地区异色图鉴 +0%~+20%）
-    $('#global-shiny-mode')?.addEventListener('change', (e) => {
-      state.shinyMode = e.target.value;
-      engine.setShinyDexOverride(state.shinyMode);
+    // 全局异色图鉴加成策略（v0.6.0 地区异色图鉴 +0%~+20%，或手动自定义百分比）
+    const applyGlobalShinyUI = () => {
+      const wrap = $('#global-shiny-custom-wrap');
+      if (wrap) wrap.hidden = state.shinyMode !== 'custom';
+      engine.setShinyDexOverride(state.shinyMode, state.shinyCustomPct);
       state.lastSim = null;
       state.lastAuto = null;
       invalidateScoreCache();
       renderTeamSlots();
+      renderCustomSlots();
       renderTargetDetail();
       renderPicker();
       renderSimResult();
       renderAutoResults();
+    };
+    $('#global-shiny-mode')?.addEventListener('change', (e) => {
+      state.shinyMode = e.target.value;
+      applyGlobalShinyUI();
+    });
+    const onCustomShinyPctChange = (e) => {
+      const v = Number(e.target.value);
+      if (!Number.isFinite(v)) return;
+      state.shinyCustomPct = Math.max(0, Math.min(100, v));
+      if (state.shinyMode === 'custom') applyGlobalShinyUI();
+    };
+    $('#global-shiny-custom-pct')?.addEventListener('input', onCustomShinyPctChange);
+    $('#global-shiny-custom-pct')?.addEventListener('change', (e) => {
+      const v = Number(e.target.value);
+      state.shinyCustomPct = Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 10;
+      e.target.value = String(state.shinyCustomPct);
+      if (state.shinyMode === 'custom') applyGlobalShinyUI();
     });
 
     // 全局等级策略（解决转生重置为 Lv.5 导致结果失真）
