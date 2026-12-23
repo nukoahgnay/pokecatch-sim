@@ -21,8 +21,8 @@
     save: null,
     box: [],
     lvMode: 'rank100',    // 'rank100'（已转生R1+按100级）| 'all100'（全盒子按100级）| 'real'（严格实时等级）
-    shinyMode: 'auto',    // 'auto'（按存档地区异色图鉴 0~+20%）| 'max20'（拉满 +20%）| 'legacy10'（固定 +10%）| 'custom'（自定义百分比）
-    shinyCustomPct: 14,   // 全局自定义闪光加成百分比（0..100）
+    shinyMode: 'auto',    // 'auto'（按存档地区异色图鉴 0~+20%）| 'max20'（拉满 +20%）| 'legacy10'（固定 +10%）| 'custom'（自定义 0~20%）
+    shinyCustomPct: 14,   // 全局自定义闪光加成百分比（0..20）
     targetKindFilter: 'all', // 'all' | 'boss' | 'league'
     targetGemFilter: 'all',  // 'all' | 传说宝石属性 key
     targetOnlyUnlocked: false,
@@ -3078,8 +3078,8 @@
           <span>闪光宝可梦（普通模式不涨气场 Aura）</span>
         </label>
         <label class="field" style="grid-column:1/-1;" id="ed-shiny-pct-wrap">
-          <span>单宠自定义闪光加成 %（留空则跟随顶部全局设置：当前 +${Math.round((engine.shinyBonusOf({ ...m, shiny: true, _shinyBonus: undefined }) || 0) * 1000) / 10}%）</span>
-          <input type="number" id="ed-shiny-pct" min="0" max="100" step="0.5" placeholder="留空 = 跟随全局（如填 16 表示该宠按 +16% 计算）" value="${m._shinyBonus != null ? Math.round(m._shinyBonus * 1000) / 10 : ''}" ${m.shiny ? '' : 'disabled'} />
+          <span>单宠自定义闪光加成（0%～20%，留空则跟随顶部全局设置：当前 +${Math.round((engine.shinyBonusOf({ ...m, shiny: true, _shinyBonus: undefined }) || 0) * 1000) / 10}%）</span>
+          <input type="number" id="ed-shiny-pct" min="0" max="20" step="2" placeholder="0～20，留空 = 跟随全局（如填 16 表示该宠按 +16% 计算）" value="${m._shinyBonus != null ? Math.round(m._shinyBonus * 1000) / 10 : ''}" ${m.shiny ? '' : 'disabled'} />
         </label>
       </div>
 
@@ -3185,7 +3185,7 @@
     m.shiny = $('#ed-shiny').checked;
     const rawShinyPct = $('#ed-shiny-pct')?.value?.trim();
     if (m.shiny && rawShinyPct !== '' && rawShinyPct != null && Number.isFinite(Number(rawShinyPct))) {
-      const clampedPct = Math.max(0, Math.min(100, Number(rawShinyPct)));
+      const clampedPct = Math.max(0, Math.min(20, Number(rawShinyPct)));
       m._shinyBonus = clampedPct / 100;
     } else {
       delete m._shinyBonus;
@@ -3297,13 +3297,13 @@
     const onCustomShinyPctChange = (e) => {
       const v = Number(e.target.value);
       if (!Number.isFinite(v)) return;
-      state.shinyCustomPct = Math.max(0, Math.min(100, v));
+      state.shinyCustomPct = Math.max(0, Math.min(20, v));
       if (state.shinyMode === 'custom') applyGlobalShinyUI();
     };
     $('#global-shiny-custom-pct')?.addEventListener('input', onCustomShinyPctChange);
     $('#global-shiny-custom-pct')?.addEventListener('change', (e) => {
       const v = Number(e.target.value);
-      state.shinyCustomPct = Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 10;
+      state.shinyCustomPct = Number.isFinite(v) ? Math.max(0, Math.min(20, v)) : 10;
       e.target.value = String(state.shinyCustomPct);
       if (state.shinyMode === 'custom') applyGlobalShinyUI();
     });

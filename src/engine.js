@@ -257,7 +257,8 @@
 
     function setShinyCustomPct(pct) {
       const n = Number(pct);
-      const clamped = Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 10;
+      const maxPct = Math.round((C.SHINY_DEX?.MAX ?? 0.2) * 100);
+      const clamped = Number.isFinite(n) ? Math.max(0, Math.min(maxPct, n)) : 10;
       shinyCustomBonus = clamped / 100;
       shinyDexCache = Object.create(null);
     }
