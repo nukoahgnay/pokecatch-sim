@@ -220,9 +220,11 @@ function createSandbox() {
 }
 
 export function runGameCoreInSandbox(appCode, zhCode) {
-  const cut = appCode.indexOf(',a.Sfx=');
-  if (cut < 0) throw new Error('在 app.js 中未找到 ",a.Sfx=" 边界');
-  const coreSlice = appCode.slice(0, cut) + ';window.__G=a;})();';
+  const m = /,([A-Za-z_$][\w$]*)\.Sfx=/.exec(appCode);
+  if (!m) throw new Error('在 app.js 中未找到 ",<ns>.Sfx=" 边界');
+  const cut = m.index;
+  const ns = m[1];
+  const coreSlice = appCode.slice(0, cut) + `;window.__G=${ns};})();`;
   const sandbox = createSandbox();
   const ctx = vm.createContext(sandbox);
   vm.runInContext(zhCode, ctx, { filename: 'lang-zh.js' });
