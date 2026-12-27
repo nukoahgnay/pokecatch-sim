@@ -566,6 +566,7 @@ function extractGameData(G, win, build) {
     GUARD_MULT: U.GUARD_MULT,
     WALL_MS: U.WALL_MS,
     WALL_FROM: U.WALL_FROM || {},
+    WALL_DEEP: U.WALL_DEEP || null,
     WALL_SLOW: U.WALL_SLOW || [1.8, 1.8, 1.2, 1],
     START_FLOORS: [1, ...(U.START_FLOORS || [])],
     START_BONUS: U.START_BONUS || {},

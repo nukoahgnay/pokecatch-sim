@@ -890,8 +890,14 @@
         plate += cnt * row.plate * bonus;
       }
 
-      const wallMs = U.WALL_FROM?.[startFloor] ?? U.WALL_MS ?? 45000;
-      const estMin = Math.round((cleared * (wallMs + 8000)) / 60000);
+      const endFl = Math.floor(endFloor);
+      const baseWallMs = U.WALL_FROM?.[startFloor] ?? U.WALL_MS ?? 30000;
+      const deepFrom = U.WALL_DEEP?.FROM ?? Infinity;
+      const deepWallMs = U.WALL_DEEP?.MS ?? baseWallMs;
+      const shallowCnt = Math.max(0, Math.min(endFl, deepFrom - 1) - startFloor + 1);
+      const deepCnt = Math.max(0, endFl - Math.max(startFloor, deepFrom) + 1);
+      const stepOverheadMs = 5000;
+      const estMin = Math.round((shallowCnt * (baseWallMs + stepOverheadMs) + deepCnt * (deepWallMs + stepOverheadMs)) / 60000);
       // 综合掉落评分：以超级晶洞 + 传说晶洞 + 综合晶洞价值为核心，辅以碎片价值
       const lootScore = geoVal + g4 * 12 + g3 * 8 + shards * 0.08;
       return {
@@ -1121,12 +1127,12 @@
       const ally = createPersistentAlly(mon);
       let totalScore = 0;
       for (const th of themes) {
-        // 守卫权重 70%（守卫 2× 面板是主要卡点），普通野怪权重 30%
-        const evalPool = (ids, mult) => {
+        // 守卫权重 70%（守卫 2× 面板 + v0.6.35 等阶加成是主要卡点），普通野怪权重 30%
+        const evalPool = (ids, rank, mult) => {
           let sum = 0;
           const sample = ids.slice(0, 12);
           for (const id of sample) {
-            const foe = createTrainerEnemy(id, 100, 0, mult);
+            const foe = createTrainerEnemy(id, 100, rank, mult);
             const aDps = bestSingleDps(ally, foe);
             const eDps = bestSingleDps(foe, ally) * (C.ENEMY_DAMAGE.trainer ?? 0.9);
             const aHtk = aDps > 0 ? Math.max(1, foe.maxHp / aDps) : 999;
@@ -1135,7 +1141,10 @@
           }
           return sum / Math.max(1, sample.length);
         };
-        totalScore += evalPool(th.guard, 2.2) * 0.7 + evalPool(th.wild, 1.2) * 0.3;
+        const refRk = U.FOE_RANKS ? 3 : 0;
+        const guardMult = U.FOE_RANKS ? (U.GUARD_MULT || 2) : 2.2;
+        const wildMult = U.FOE_RANKS ? 1.0 : 1.2;
+        totalScore += evalPool(th.guard, refRk, guardMult) * 0.7 + evalPool(th.wild, refRk, wildMult) * 0.3;
       }
       return (totalScore / themes.length) * 1000;
     }
@@ -1256,7 +1265,7 @@
       const allThemes = U.THEMES || [];
       const themeByKey = Object.fromEntries(allThemes.map((th) => [th.key, th]));
 
-      onProgress(5, isMultiTerrain ? '正在构建全盒子 × 6 大地形守卫战力矩阵…' : '正在评估盒子里所有精灵的地下通道守卫战力…');
+      onProgress(5, isMultiTerrain ? `正在构建全盒子 × ${allThemes.length} 大地形守卫战力矩阵…` : '正在评估盒子里所有精灵的地下通道守卫战力…');
       await yieldTick();
       if (isCancelled()) return null;
 
@@ -1265,12 +1274,15 @@
       const validMons = expandPool(rawValidMons, options).filter((m) => m && DEX[m.id]);
       const targetThemes = isMultiTerrain ? allThemes : [themeByKey[themeKey] || allThemes[0]];
 
-      // 预构建各目标地形的 2× 守卫模板与野怪样本（用于 3 宠 autoSwitch 守卫覆盖矩阵，避免重复建对象）
+      // 预构建各目标地形的 2× 守卫模板与野怪样本（采用 v0.6.35 高阶守卫基准，用于 3 宠 autoSwitch 守卫覆盖矩阵）
+      const refRk = U.FOE_RANKS ? 3 : 0;
+      const refGuardMult = U.FOE_RANKS ? (U.GUARD_MULT || 2) : 2.2;
+      const refWildMult = U.FOE_RANKS ? 1.0 : 1.2;
       const themeFoes = {};
       for (const th of targetThemes) {
         themeFoes[th.key] = {
-          guards: (th.guard || []).map((id) => createTrainerEnemy(id, 100, 0, 2.2)),
-          wilds: (th.wild || []).slice(0, 10).map((id) => createTrainerEnemy(id, 100, 0, 1.2)),
+          guards: (th.guard || []).map((id) => createTrainerEnemy(id, 100, refRk, refGuardMult)),
+          wilds: (th.wild || []).slice(0, 10).map((id) => createTrainerEnemy(id, 100, refRk, refWildMult)),
         };
       }
       const enemyDmgMult = C.ENEMY_DAMAGE.trainer ?? 0.9;
@@ -1327,8 +1339,8 @@
         const scoreEv = (ev) => {
           const l = ev.loot;
           if (!isFast) return l.lootScore;
-          // 高效模式：重传说/稀有晶洞与起始层倍率，结合挂机耗时折算效率，并避免高起始层刚出门就暴毙（<12层）
-          const rawVal = l.g3 * 30 + l.g2 * 4.5 + l.g1 * 0.8 + l.g0 * 0.15 + l.shards * 0.08 + l.starf * 0.35 + l.plate * 0.5;
+          // 高效模式：重至尊/传说/稀有晶洞与起始层倍率，结合挂机耗时折算效率，并避免高起始层刚出门就暴毙（<12层）
+          const rawVal = (l.g4 || 0) * 45 + l.g3 * 30 + l.g2 * 4.5 + l.g1 * 0.8 + l.g0 * 0.15 + l.shards * 0.08 + l.starf * 0.35 + l.plate * 0.5;
           const timeFactor = Math.pow(Math.max(20, l.estMin) / 30, 0.35);
           const suicidePenalty = l.cleared < 12 ? (12 - l.cleared) * 1.8 : 0;
           return rawVal / timeFactor - suicidePenalty;
@@ -1345,7 +1357,7 @@
         return best;
       };
 
-      // 生成每日远征地形排班表（按真实上限顺序：水淹 > 坑道 > 水晶 > 火山 > 幽暗 > 远古；存档已刷出坑位优先排前）
+      // 生成每日远征地形排班表（适配 v0.6.35 全部 12 地形，优先排存档当前已刷出的坑位，再按难度友好顺序轮换）
       const schedule = [];
       if (!isMultiTerrain) {
         const activeSet = new Set(activeThemes);
@@ -1353,7 +1365,14 @@
           schedule.push({ themeKey, wave: 1, isActiveBay: t === 0 && activeSet.has(themeKey) });
         }
       } else {
-        const basePriority = ['flooded', 'galleries', 'crystal', 'volcanic', 'dark', 'ancient'].filter((k) => themeByKey[k]);
+        const preferredOrder = [
+          'flooded', 'galleries', 'lush', 'frozen', 'industrial', 'crystal',
+          'volcanic', 'hideout', 'ossuary', 'dark', 'ancient', 'meteor',
+        ];
+        const basePriority = [
+          ...preferredOrder.filter((k) => themeByKey[k]),
+          ...allThemes.map((th) => th.key).filter((k) => !preferredOrder.includes(k)),
+        ];
         const activeValid = [...new Set(activeThemes.filter((k) => themeByKey[k]))];
         const wave1Order = [...activeValid, ...basePriority.filter((k) => !activeValid.includes(k))];
         const wave2Order = [...basePriority];
@@ -2642,9 +2661,9 @@
           isToday: false,
           extraSlots: 0,
           totalBays: 1,
-          dailyMax: 12,
+          dailyMax: 10,
           sentToday: 0,
-          remainingRuns: 12,
+          remainingRuns: 10,
           usedTodaySet: new Set(),
           inFlightSet: new Set(),
           inCandySet: new Set(),
@@ -2660,7 +2679,7 @@
       const isToday = saveDay === todayParis;
 
       const perDay = Number(U.PER_DAY) || 8;
-      const perBought = Array.isArray(U.PER_BOUGHT) && U.PER_BOUGHT.length ? U.PER_BOUGHT : [1, 1, 2];
+      const perBought = Array.isArray(U.PER_BOUGHT) && U.PER_BOUGHT.length ? U.PER_BOUGHT : [1, 1, 0];
       const baseSlots = Number(U.SLOTS) || 1;
       const extraSlots = Math.min(perBought.length, Math.max(0, Number(ug.extra) || 0));
       const slots = Array.isArray(ug.slots) ? ug.slots : [];

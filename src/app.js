@@ -960,7 +960,10 @@
     }
 
     const thMap = Object.fromEntries(DATA.underground.THEMES.map((x) => [x.key, x]));
-    const thIcons = { flooded: '🌊', volcanic: '🌋', crystal: '❄️', dark: '🌑', ancient: '🐉', galleries: '⛏️' };
+    const thIcons = {
+      flooded: '🌊', volcanic: '🌋', crystal: '❄️', dark: '🌑', ancient: '🐉', galleries: '⛏️',
+      lush: '🌿', industrial: '⚙️', frozen: '🧊', ossuary: '💀', hideout: '🥊', meteor: '☄️',
+    };
 
     const blockedItems = [];
     let usedBoxCnt = 0, flightBoxCnt = 0, candyBoxCnt = 0;
@@ -1477,8 +1480,9 @@
   /* ---------------- 视图 3：地下通道 / 糖果工厂 / 方块首领推荐 ---------------- */
 
   function initFarmSelectors() {
+    const nUgThemes = DATA.underground.THEMES.length;
     const ugThemes = [
-      '<option value="all">🗺️ 全 6 地形轮换每日规划（模拟多坑位刷新，推荐）</option>',
+      `<option value="all">🗺️ 全 ${nUgThemes} 地形轮换每日规划（模拟多坑位刷新，推荐）</option>`,
       ...DATA.underground.THEMES.map((th) => `<option value="${th.key}">单地形：${esc(th.name)}（${th.types.map((t) => TYPES[t]?.name || t).join('/')}）</option>`),
     ];
     $('#farm-ug-theme').innerHTML = ugThemes.join('');
@@ -1495,7 +1499,7 @@
     if ($('#custom-ug-theme')) {
       $('#custom-ug-theme').innerHTML = [
         ...DATA.underground.THEMES.map((th) => `<option value="${th.key}">${esc(th.name)}（${th.types.map((t) => TYPES[t]?.name || t).join('/')}）</option>`),
-        '<option value="all">全部 6 地形轮换均值</option>',
+        `<option value="all">全部 ${nUgThemes} 地形轮换均值</option>`,
       ].join('');
       $('#custom-ug-theme').value = state.customUgTheme;
     }
@@ -1871,7 +1875,7 @@
     const r = item.res;
     if (item.kind === 'underground') {
       const thName = r.themeKey === 'all'
-        ? '全 6 地形轮换'
+        ? `全 ${DATA.underground.THEMES.length} 地形轮换`
         : (DATA.underground.THEMES.find((x) => x.key === r.themeKey)?.name || r.themeKey);
       const l = r.loot;
       const killersHtml = r.topKillers.length
@@ -2089,9 +2093,12 @@
         state.lastFarmUgTeams = res.teams;
         const ms = Math.round(performance.now() - t0);
         const thMap = Object.fromEntries(DATA.underground.THEMES.map((x) => [x.key, x]));
-        const thIcons = { flooded: '🌊', volcanic: '🌋', crystal: '❄️', dark: '🌑', ancient: '🐉', galleries: '⛏️' };
+        const thIcons = {
+          flooded: '🌊', volcanic: '🌋', crystal: '❄️', dark: '🌑', ancient: '🐉', galleries: '⛏️',
+          lush: '🌿', industrial: '⚙️', frozen: '🧊', ossuary: '💀', hideout: '🥊', meteor: '☄️',
+        };
         const thName = res.isMultiTerrain
-          ? '全 6 地形多坑位轮换每日规划'
+          ? `全 ${DATA.underground.THEMES.length} 地形多坑位轮换每日规划`
           : `单地形 · ${thMap[state.farmUgTheme]?.name || state.farmUgTheme}`;
         const tot = res.totals;
         const roleMeta = {

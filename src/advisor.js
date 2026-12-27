@@ -329,7 +329,7 @@
       } else if (goal === 'underground') {
         const themeKey = options.themeKey || 'all';
         const startFloor = options.startFloor || 100;
-        const themeName = themeKey === 'all' ? '全 6 主题综合' : (DATA.underground.THEMES.find((t) => t.key === themeKey)?.name || themeKey);
+        const themeName = themeKey === 'all' ? `全 ${DATA.underground.THEMES.length} 主题综合` : (DATA.underground.THEMES.find((t) => t.key === themeKey)?.name || themeKey);
         goalTitle = `地下通道 · ${themeName}（${startFloor} 层起）`;
         unitLabel = '层数提升';
 
