@@ -93,6 +93,29 @@ async function loadBundles({ force = false, checkOnly = false } = {}) {
     };
   }
 
+  const args = new Set(process.argv.slice(2));
+  const localOnly = args.has('--local');
+  if (localOnly) {
+    if (!fs.existsSync(CACHE_APP) || !fs.existsSync(CACHE_ZH)) {
+      throw new Error('--local 需要本地已存在 data/live-app.js 与 data/live-lang-zh.js');
+    }
+    const prevMeta = readMeta();
+    return {
+      upToDate: false,
+      fromDir: false,
+      localOnly: true,
+      prevMeta,
+      remote: prevMeta ? {
+        appUrl: prevMeta.appUrl,
+        zhUrl: prevMeta.zhUrl,
+        etag: prevMeta.bootEtag || null,
+      } : null,
+      build: prevMeta?.build || 'local-cache',
+      appCode: fs.readFileSync(CACHE_APP, 'utf8'),
+      zhCode: fs.readFileSync(CACHE_ZH, 'utf8'),
+    };
+  }
+
   const prevMeta = readMeta();
   const cacheReady = hasCompleteCache();
   const remote = await checkRemoteBoot(prevMeta, force);
@@ -232,7 +255,90 @@ export function runGameCoreInSandbox(appCode, zhCode) {
   return { G: ctx.window.__G, win: ctx.window };
 }
 
-function extractGameData(G, win, build) {
+function extractWorldTradeMeta(appCode, G) {
+  const C = G.CONFIG;
+  if (!C.WORLD_TRADE) return null;
+
+  // 从 appCode 精确解析 WORLD_POP 与 WORLD_SHINY（两者位于 Sfx 之后，故不经过 runGameCoreInSandbox）
+  let worldPop = {};
+  const popMatch = /\.WORLD_POP=(\{[^}]*\})/.exec(appCode);
+  if (popMatch) {
+    worldPop = vm.runInNewContext(`(${popMatch[1]})`);
+  }
+  let worldShiny = '';
+  const shMatch = /\.WORLD_SHINY="([^"]*)"/.exec(appCode);
+  if (shMatch) {
+    worldShiny = shMatch[1];
+  }
+
+  // 按 WorldTrade.mt() + G(N) 原公式预计算基础价值分（与实机 WorldTrade.score(id) 逐位一致）
+  const baseOf = (id) => G.FORMS?.baseOf?.(id) ?? id;
+  const maxRate = {};
+  for (const hab of Object.values(G.HABITATS || {})) {
+    const base = hab.base || {};
+    const variants = [
+      base,
+      ...Object.entries(hab)
+        .filter(([k]) => k !== 'base' && k !== 'lv' && !k.startsWith('quest:'))
+        .map(([, v]) => ({ ...base, ...v })),
+    ];
+    for (const pool of variants) {
+      let total = 0;
+      for (const w of Object.values(pool)) total += w;
+      if (total > 0) {
+        for (const [sid, w] of Object.entries(pool)) {
+          const bid = baseOf(+sid);
+          if (w > 0) maxRate[bid] = Math.max(maxRate[bid] || 0, (100 * w) / total);
+        }
+      }
+    }
+  }
+  const prevo = {};
+  const dexMap = G.Game?.DEX || Object.fromEntries((G.POKEDEX || []).map((p) => [p.id, p]));
+  for (const [fromId, evos] of Object.entries(G.EVOLUTIONS || {})) {
+    for (const e of evos) {
+      if (dexMap[e.to] && prevo[e.to] == null) prevo[e.to] = +fromId;
+    }
+  }
+  const baseScores = {};
+  for (const p of G.POKEDEX || []) {
+    if (!p || p.id >= 10000) continue;
+    const bid = baseOf(p.id);
+    const spec = dexMap[bid];
+    if (!spec) continue;
+    let rate = maxRate[bid] || 0;
+    let stage = 0;
+    let root = bid;
+    for (let cur = prevo[bid]; cur != null; cur = prevo[cur]) {
+      rate = Math.max(rate, maxRate[cur] || 0);
+      if (!dexMap[cur]?.baby) stage++;
+      root = cur;
+    }
+    const bst = Object.values(spec.stats).reduce((a, b) => a + b, 0);
+    const sc = (bst / 450) * Math.sqrt(12 / Math.min(40, Math.max(1, rate || 1))) * (1 + 0.2 * stage) * (worldPop[root] ?? 1);
+    baseScores[bid] = Number(sc.toFixed(6));
+  }
+
+  const lastRegObj = (G.STORY?.REGIONS || [])
+    .filter((r) => r.key && r.dex && !r.wip && G.STORY.firstChapterOf(r.key) >= 0)
+    .at(-1);
+  const lastReg = lastRegObj?.key || 'kalos';
+
+  return {
+    config: C.WORLD_TRADE,
+    online: {
+      QUEST: C.ONLINE_TRADE?.QUEST || [],
+      NO_SHINY: C.ONLINE_TRADE?.NO_SHINY || [],
+    },
+    worldPop,
+    worldShiny,
+    lastReg,
+    lastRegSince: lastRegObj?.since || null,
+    baseScores,
+  };
+}
+
+function extractGameData(G, win, build, appCode = '') {
   const C = G.CONFIG;
   const zhUi = win.I18N?.['zh-Hans'] || {};
   const zhData = win.I18N_DATA?.['zh-Hans'] || {};
@@ -662,6 +768,9 @@ function extractGameData(G, win, build) {
     base: G.FORMS?.baseOf?.(g.mega) ?? g.mega,
   }));
 
+  // 提取世界交换（WorldTrade）参数、热度表与预计算基础价值分
+  const worldTrade = appCode ? extractWorldTradeMeta(appCode, G) : null;
+
   return {
     meta: {
       build,
@@ -755,6 +864,7 @@ function extractGameData(G, win, build) {
     moves,
     evolutions,
     megaGems,
+    worldTrade,
   };
 }
 
@@ -771,7 +881,30 @@ async function runCli() {
     result = await loadBundles({ force, checkOnly });
   } catch (err) {
     if (allowOffline && hasCompleteCache()) {
-      const prevMeta = readMeta();
+      const args = new Set(process.argv.slice(2));
+  const localOnly = args.has('--local');
+  if (localOnly) {
+    if (!fs.existsSync(CACHE_APP) || !fs.existsSync(CACHE_ZH)) {
+      throw new Error('--local 需要本地已存在 data/live-app.js 与 data/live-lang-zh.js');
+    }
+    const prevMeta = readMeta();
+    return {
+      upToDate: false,
+      fromDir: false,
+      localOnly: true,
+      prevMeta,
+      remote: prevMeta ? {
+        appUrl: prevMeta.appUrl,
+        zhUrl: prevMeta.zhUrl,
+        etag: prevMeta.bootEtag || null,
+      } : null,
+      build: prevMeta?.build || 'local-cache',
+      appCode: fs.readFileSync(CACHE_APP, 'utf8'),
+      zhCode: fs.readFileSync(CACHE_ZH, 'utf8'),
+    };
+  }
+
+  const prevMeta = readMeta();
       console.warn(
         `[sync] 网络检查失败（${err.message}），降级使用本地缓存 (BUILD=${prevMeta?.build || 'unknown'})`
       );
@@ -795,19 +928,19 @@ async function runCli() {
     return;
   }
 
-  const { build, appCode, zhCode, fromDir, prevMeta, remote } = result;
+  const { build, appCode, zhCode, fromDir, localOnly, prevMeta, remote } = result;
   const { G, win } = runGameCoreInSandbox(appCode, zhCode);
   const latestLog = extractLatestChangelog(appCode, G);
   const verMatch = latestLog.title?.match(/v\d+\.\d+(?:\.\d+)?/i);
   const gameVersion = verMatch ? verMatch[0] : prevMeta?.gameVersion || null;
-  const data = extractGameData(G, win, build);
+  const data = extractGameData(G, win, build, appCode);
   if (gameVersion) data.meta.version = gameVersion;
   if (latestLog.date) data.meta.changelogDate = latestLog.date;
 
   fs.mkdirSync(OUT_DIR, { recursive: true });
   fs.writeFileSync(OUT_JSON, JSON.stringify(data));
 
-  if (!fromDir) {
+  if (!fromDir && !localOnly) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     fs.writeFileSync(CACHE_APP, appCode, 'utf8');
     fs.writeFileSync(CACHE_ZH, zhCode, 'utf8');

@@ -1247,13 +1247,419 @@
       return { teams, ranked: rankedUnique };
     }
 
-    // 每日 8~12 队全局最优规划：
-    // - 多地形轮换模式（themeKey === 'all'）：严格模拟游戏「多坑位同时存在不同地形、打完刷新下一个」机制，
-    //   将每日 8~12 队分散分配到 6 大地形，按「地形专精优势 + 头部冲 200~500 层红利 + 500 层防溢出拆强宠 + 每队自动最优起始层」联合规划；
-    // - 单地形模式（指定某个 themeKey）：针对单一当前地形排出不重叠的 1~12 队。
+    const MEGA_LEGEND_IDS = new Set([71501, 71502, 73801, 73811, 73821, 73831, 73841, 77191]);
+    function isMegaLegend(mon) {
+      if (!mon) return false;
+      return MEGA_LEGEND_IDS.has(mon.id) || !!(DEX[mon.id]?.mega && DEX[mon.id]?.legend);
+    }
+
+    // 实测高胜率非神兽可借宠池（故意排除超级巨沼怪 72601 的启发式虚高偏差）
+    const UG_BORROW_IDS = [
+      74451, 73761, 73061, 72481, 72141, 74751, 74601, 70801, 71811, 72121,
+      70062, 70061, 71301, 73731, 72081, 70091, 70031, 72291, 74481, 72821,
+      71421, 71271, 55501, 637, 445, 289, 464, 376, 462, 589, 248, 471, 598,
+    ];
+    // 各主题经 1:1 实测验证的最强借宠优先序（确保超级赫拉克罗斯/超级烈咬陆鲨/达摩狒狒等必入候选）
+    const UG_THEME_BONUS_BORS = {
+      lush: [55501, 72121, 70062, 637, 589],
+      flooded: [72141, 74601, 74451, 70031, 55501],
+      galleries: [72481, 73061, 73761, 55501, 464],
+      volcanic: [74451, 70801, 74601, 71301, 445],
+      frozen: [462, 71811, 72481, 55501, 289],
+      industrial: [74451, 72081, 445, 74751, 72141],
+      ossuary: [74601, 74451, 70801, 71301, 70091],
+      crystal: [72141, 74751, 55501, 71301, 73761],
+      hideout: [55501, 74451, 73761, 70801, 74751],
+      meteor: [74451, 71301, 55501, 73731, 445],
+      dark: [72481, 72291, 73761, 55501, 248],
+      ancient: [55501, 70801, 73761, 74451, 70062],
+    };
+
+    function isBorrowedMon(m) {
+      return !!(m && (m._borrowed || String(m.uid || '').startsWith('bor:')));
+    }
+
+    function buildUndergroundBorrowPool() {
+      const out = [];
+      for (const id of UG_BORROW_IDS) {
+        const sp = DEX[id];
+        if (!sp || sp.legend || sp.mythical || isMegaLegend({ id })) continue;
+        const main = sp.stats.spa >= sp.stats.atk ? 'spa' : 'atk';
+        const dump = main === 'spa' ? 'atk' : 'spa';
+        out.push({
+          uid: 'bor:' + id,
+          _borrowed: true,
+          _source: 'borrow',
+          id,
+          level: 100,
+          rank: C.RANK_MAX,
+          shiny: !sp.noShiny,
+          taste: { h: dump, up: { [main]: 25 }, sw: {}, n: 25 },
+        });
+      }
+      return out;
+    }
+
+    function isLegalUgTeam(team) {
+      if (!Array.isArray(team) || team.length !== U.TEAM) return false;
+      let borCnt = 0;
+      let megaCnt = 0;
+      const uids = new Set();
+      const origs = new Set();
+      const evKeys = new Set();
+      for (let i = 0; i < team.length; i++) {
+        const m = team[i];
+        if (!m || !DEX[m.id]) return false;
+        if (isBorrowedMon(m)) borCnt++;
+        if (DEX[m.id].mega) megaCnt++;
+        if (uids.has(m.uid)) return false;
+        uids.add(m.uid);
+        const ou = origUidOf(m);
+        if (ou) {
+          if (origs.has(ou)) return false;
+          origs.add(ou);
+        }
+        const ek = eventTeamKey(m);
+        if (evKeys.has(ek)) return false;
+        evKeys.add(ek);
+        for (let j = i + 1; j < team.length; j++) {
+          if (apartConflict(m.id, team[j].id)) return false;
+        }
+      }
+      return borCnt <= 1 && megaCnt <= 1;
+    }
+
+    function ugEvalTeamStats(teamMons, themeKey, startFloor, runs, seedBase) {
+      const n = Math.max(1, runs || 8);
+      const floors = [];
+      let sumFloor = 0, sumGuards = 0, guardLoss = 0;
+      for (let r = 0; r < n; r++) {
+        const res = simulateUndergroundRun(teamMons, themeKey, { startFloor, rng: lcgRng(seedBase + r * 7919) });
+        floors.push(res.floors);
+        sumFloor += res.floors;
+        sumGuards += res.guards;
+        if (res.lostOnGuard) guardLoss++;
+      }
+      floors.sort((a, b) => a - b);
+      const avgFloor = sumFloor / n;
+      const pct = (p) => floors[Math.min(n - 1, Math.max(0, Math.floor(n * p)))];
+      const loot = calcUndergroundLoot(startFloor, avgFloor);
+      return {
+        startFloor,
+        avgFloor,
+        minFloor: floors[0] || 0,
+        maxFloor: floors[n - 1] || 0,
+        p50Floor: pct(0.5),
+        p90Floor: pct(0.9),
+        p95Floor: pct(0.95),
+        ge400Rate: floors.filter((x) => x >= 400).length / n,
+        avgGuards: sumGuards / n,
+        guardLossRate: guardLoss / n,
+        estShards: Math.round(loot.shards),
+        estMoney: loot.money,
+        loot,
+      };
+    }
+
+    const ugRecordCache = new Map();
+
+    // 扫描各主题寻找单队冲高纪录天花板（纯 3 自备 + 可选 2 自备 1 借宠）
+    async function findUndergroundRecordTeamAsync(poolMons, options = {}) {
+      const yieldTick = () => new Promise((r) => setTimeout(r, 0));
+      const startFloor = options.startFloor || 150;
+      const allowBorrow = options.allowBorrow !== false;
+      const excludeMegaLegends = !!options.excludeMegaLegends;
+      const precision = options.precision || 'std';
+      const onProgress = options.onProgress || (() => {});
+      const isCancelled = options.isCancelled || (() => false);
+      const allThemes = U.THEMES || [];
+      const themeByKey = Object.fromEntries(allThemes.map((th) => [th.key, th]));
+      const targetKeys = Array.isArray(options.allowedThemes) && options.allowedThemes.length
+        ? options.allowedThemes.filter((k) => themeByKey[k])
+        : allThemes.map((th) => th.key);
+
+      const seenOrig = new Set();
+      const ownMons = [];
+      for (const m of poolMons || []) {
+        if (!m || !DEX[m.id]) continue;
+        if (excludeMegaLegends && isMegaLegend(m)) continue;
+        if (isBorrowedMon(m)) continue;
+        const ou = origUidOf(m);
+        if (ou && seenOrig.has(ou)) continue;
+        if (ou) seenOrig.add(ou);
+        ownMons.push(m);
+      }
+      if (ownMons.length < (allowBorrow ? 2 : 3)) return null;
+
+      const cacheKey = [
+        startFloor,
+        allowBorrow ? 1 : 0,
+        excludeMegaLegends ? 1 : 0,
+        precision,
+        targetKeys.join(','),
+        ownMons.length,
+        ownMons.slice(0, 25).map((m) => `${m.uid}:${m.rank || 0}:${m.level || 0}:${m.shiny ? 1 : 0}`).join(','),
+      ].join('|');
+      if (ugRecordCache.has(cacheKey)) {
+        const cached = ugRecordCache.get(cacheKey);
+        return { ...cached, mons: cached.mons.slice(), top3Themes: cached.top3Themes.slice() };
+      }
+
+      const borPool = allowBorrow ? buildUndergroundBorrowPool() : [];
+      const screenRuns = precision === 'high' ? 6 : precision === 'fast' ? 2 : 3;
+      const finalRuns = precision === 'high' ? 32 : precision === 'fast' ? 10 : 16;
+
+      const allFinalists = [];
+      for (let ti = 0; ti < targetKeys.length; ti++) {
+        if (isCancelled()) return null;
+        const tk = targetKeys[ti];
+        const thObj = themeByKey[tk];
+        onProgress(
+          Math.round(5 + (ti / Math.max(1, targetKeys.length)) * 20),
+          `正在扫描冲高天花板（${thObj?.name || tk}）…`
+        );
+        await yieldTick();
+
+        const ownSc = new Map(ownMons.map((m) => [m, scoreMonForUnderground(m, tk)]));
+        const sortedOwn = [...ownMons].sort((a, b) => ownSc.get(b) - ownSc.get(a));
+        const topPool = sortedOwn.slice(0, 12);
+        // 补入高种族神兽/特化手（如凤王★、席多蓝恩★、莱希拉姆★、焰白★、帝牙★、捷克★），防止启发式漏掉强互补 3 人组
+        for (const m of sortedOwn.slice(12, 24)) {
+          if (topPool.length >= 14) break;
+          if (DEX[m.id]?.legend && m.shiny) topPool.push(m);
+        }
+
+        const pureCands = [];
+        for (let i = 0; i < topPool.length; i++) {
+          for (let j = i + 1; j < topPool.length; j++) {
+            for (let k = j + 1; k < topPool.length; k++) {
+              const t = [topPool[i], topPool[j], topPool[k]];
+              if (!isLegalUgTeam(t)) continue;
+              const h = ownSc.get(t[0]) + ownSc.get(t[1]) + ownSc.get(t[2]);
+              pureCands.push({ mons: t, h, tk });
+            }
+          }
+        }
+        pureCands.sort((a, b) => b.h - a.h);
+
+        // 选取兼具最高分与多样性的纯自备候选（确保第 1~6 名及含非同系第 3 宠组合如 席+莱+凤 都能进入初筛）
+        const picked = [];
+        const sigs = new Set();
+        const pushCand = (c) => {
+          const sig = c.mons.map((m) => m.uid).sort().join('|');
+          if (sigs.has(sig)) return false;
+          sigs.add(sig);
+          picked.push(c);
+          return true;
+        };
+        for (const c of pureCands.slice(0, 4)) pushCand(c);
+        // 额外补充含“非前 2 主核”的互补强组（覆盖如 席多蓝恩★+莱希拉姆★+凤王★）
+        for (const c of pureCands) {
+          if (picked.length >= 9) break;
+          const uniqTypes = new Set(c.mons.flatMap((m) => DEX[m.id]?.types || []));
+          if (uniqTypes.size >= 4 && c.mons.every((m) => (ownSc.get(m) || 0) >= (ownSc.get(topPool[0]) || 1) * 0.72)) {
+            pushCand(c);
+          }
+        }
+        for (const c of pureCands) {
+          if (picked.length >= 10) break;
+          pushCand(c);
+        }
+
+        if (allowBorrow && borPool.length) {
+          const borSc = new Map(borPool.map((b) => [b, scoreMonForUnderground(b, tk)]));
+          const bonusIds = UG_THEME_BONUS_BORS[tk] || [];
+          const thBors = [
+            ...bonusIds.map((id) => borPool.find((b) => b.id === id)).filter(Boolean),
+            ...[...borPool].sort((a, b) => borSc.get(b) - borSc.get(a)).slice(0, 3),
+          ];
+          const uniqBors = [...new Map(thBors.map((b) => [b.id, b])).values()].slice(0, 5);
+          const borCands = [];
+          for (let i = 0; i < Math.min(8, topPool.length); i++) {
+            for (let j = i + 1; j < Math.min(8, topPool.length); j++) {
+              for (const b of uniqBors) {
+                const t = [topPool[i], topPool[j], b];
+                if (!isLegalUgTeam(t)) continue;
+                const bIdx = bonusIds.indexOf(b.id);
+                const h = ownSc.get(t[0]) + ownSc.get(t[1]) + borSc.get(b) + (bIdx >= 0 ? (5 - bIdx) * 180 : 0);
+                borCands.push({ mons: t, h, tk });
+              }
+            }
+          }
+          borCands.sort((a, b) => b.h - a.h);
+          for (const c of borCands) {
+            if (picked.length >= 14) break;
+            pushCand(c);
+          }
+        }
+
+        // 初筛：优先挑出同主题 Top 1（精简候选以兼顾浏览器 20s 内完成）
+        const screened = [];
+        const thMaxScreen = precision === 'high' ? 10 : precision === 'fast' ? 5 : 6;
+        const toScreen = [
+          ...picked.slice(0, Math.min(6, thMaxScreen)),
+          ...picked.filter((c) => c.mons.some(isBorrowedMon)).slice(0, 2),
+        ];
+        // 若仍有配额补足互补候选（包含 席+莱+凤）
+        const scSet = new Set(toScreen);
+        for (const c of picked) {
+          if (toScreen.length >= thMaxScreen) break;
+          if (!scSet.has(c)) { toScreen.push(c); scSet.add(c); }
+        }
+        // 特殊保证：若存在同时包含 3 只不同高分单体的纯自备火/钢/飞/冰组合，优先纳入
+        const fireFly = pureCands.find((c) => c.mons.some((m) => DEX[m.id]?.types?.includes('steel')) && c.mons.some((m) => DEX[m.id]?.types?.includes('flying')) && c.mons.some((m) => DEX[m.id]?.types?.includes('fire')) && c.mons.every((m) => DEX[m.id]?.types?.includes('fire')));
+        if (fireFly && !toScreen.some((c) => c.mons.map((m) => m.uid).sort().join('|') === fireFly.mons.map((m) => m.uid).sort().join('|'))) {
+          toScreen[toScreen.length - 1] = fireFly;
+        }
+        for (const c of toScreen) {
+          const st = ugEvalTeamStats(c.mons, tk, startFloor, screenRuns, 17001 + ti * 31);
+          screened.push({ ...c, avg1: st.avgFloor });
+        }
+        screened.sort((a, b) => b.avg1 - a.avg1);
+        for (const c of screened.slice(0, 2)) allFinalists.push(c);
+      }
+
+      if (!allFinalists.length) return null;
+      allFinalists.sort((a, b) => b.avg1 - a.avg1);
+      const topN = allFinalists.slice(0, precision === 'high' ? 6 : precision === 'fast' ? 3 : 4);
+      const verified = [];
+      for (let i = 0; i < topN.length; i++) {
+        if (isCancelled()) return null;
+        const f = topN[i];
+        const stats = ugEvalTeamStats(f.mons, f.tk, startFloor, finalRuns, 81001 + i * 17);
+        verified.push({ ...f, stats });
+      }
+      verified.sort((a, b) => b.stats.avgFloor - a.stats.avgFloor || b.stats.p95Floor - a.stats.p95Floor);
+      const win = verified[0];
+      const thObj = themeByKey[win.tk] || allThemes[0];
+
+      // 汇总各主题最高分前 3
+      const seenTh = new Set();
+      const top3Themes = [];
+      for (const v of verified) {
+        if (seenTh.has(v.tk)) continue;
+        seenTh.add(v.tk);
+        top3Themes.push({
+          themeKey: v.tk,
+          themeName: themeByKey[v.tk]?.name || v.tk,
+          avgFloor: v.stats.avgFloor,
+          maxFloor: v.stats.maxFloor,
+          mons: v.mons,
+        });
+        if (top3Themes.length >= 3) break;
+      }
+
+      const resultObj = {
+        themeKey: win.tk,
+        themeName: thObj.name,
+        themeTypes: thObj.types || [],
+        mons: win.mons,
+        stats: win.stats,
+        p90Floor: win.stats.p90Floor,
+        p95Floor: win.stats.p95Floor,
+        maxFloor: win.stats.maxFloor,
+        ge400Rate: win.stats.ge400Rate,
+        top3Themes,
+      };
+      if (ugRecordCache.size >= 8) {
+        ugRecordCache.delete(ugRecordCache.keys().next().value);
+      }
+      ugRecordCache.set(cacheKey, resultObj);
+      return resultObj;
+    }
+
+    // 多主题不重叠联合求解（多起点随机贪心 + 1-swap / 2-swap 局部搜索，< 5ms）
+    function solveUgDisjoint(slotThemes, pools, restarts = 250) {
+      let bestScore = -1;
+      let bestAssign = null;
+      const n = slotThemes.length;
+      if (!n) return { score: 0, assign: [] };
+
+      for (let r = 0; r < restarts; r++) {
+        const order = Array.from({ length: n }, (_, i) => i);
+        if (r > 0) order.sort(() => Math.random() - 0.5);
+        const used = new Set();
+        const assign = new Array(n).fill(null);
+        let ok = true;
+        for (let oi = 0; oi < n; oi++) {
+          const si = order[oi];
+          const pool = pools[slotThemes[si]] || [];
+          const feas = [];
+          for (let pi = 0; pi < pool.length; pi++) {
+            const c = pool[pi];
+            let conflict = false;
+            for (let u = 0; u < c.ownUids.length; u++) {
+              if (used.has(c.ownUids[u])) { conflict = true; break; }
+            }
+            if (!conflict) {
+              feas.push(c);
+              if (feas.length >= (r === 0 ? 1 : 4)) break;
+            }
+          }
+          if (!feas.length) { ok = false; break; }
+          const pick = feas[r === 0 ? 0 : Math.floor(Math.random() * feas.length)];
+          assign[si] = pick;
+          for (let u = 0; u < pick.ownUids.length; u++) used.add(pick.ownUids[u]);
+        }
+        if (!ok) continue;
+
+        let improved = true;
+        let guard = 0;
+        while (improved && guard++ < 25) {
+          improved = false;
+          for (let i = 0; i < n; i++) {
+            const cur = assign[i];
+            for (let u = 0; u < cur.ownUids.length; u++) used.delete(cur.ownUids[u]);
+            const pool = pools[slotThemes[i]] || [];
+            for (let pi = 0; pi < pool.length; pi++) {
+              const c = pool[pi];
+              if (c.avg <= cur.avg + 1e-6) break;
+              let conflict = false;
+              for (let u = 0; u < c.ownUids.length; u++) {
+                if (used.has(c.ownUids[u])) { conflict = true; break; }
+              }
+              if (!conflict) { assign[i] = c; improved = true; break; }
+            }
+            for (let u = 0; u < assign[i].ownUids.length; u++) used.add(assign[i].ownUids[u]);
+          }
+          for (let i = 0; i < n; i++) {
+            for (let j = i + 1; j < n; j++) {
+              const ci = assign[i];
+              const cj = assign[j];
+              const curVal = ci.avg + cj.avg;
+              for (let u = 0; u < ci.ownUids.length; u++) used.delete(ci.ownUids[u]);
+              for (let u = 0; u < cj.ownUids.length; u++) used.delete(cj.ownUids[u]);
+              let bp = null;
+              let bv = curVal + 1e-6;
+              const piList = pools[slotThemes[i]] || [];
+              const pjList = pools[slotThemes[j]] || [];
+              const capI = Math.min(24, piList.length);
+              const capJ = Math.min(24, pjList.length);
+              for (let a = 0; a < capI; a++) {
+                const ca = piList[a];
+                if (ca.ownUids.some((u) => used.has(u))) continue;
+                for (let b = 0; b < capJ; b++) {
+                  const cb = pjList[b];
+                  if (cb.ownUids.some((u) => used.has(u) || ca.ownUids.includes(u))) continue;
+                  if (ca.avg + cb.avg > bv) { bv = ca.avg + cb.avg; bp = [ca, cb]; }
+                }
+              }
+              if (bp) { assign[i] = bp[0]; assign[j] = bp[1]; improved = true; }
+              for (let u = 0; u < assign[i].ownUids.length; u++) used.add(assign[i].ownUids[u]);
+              for (let u = 0; u < assign[j].ownUids.length; u++) used.add(assign[j].ownUids[u]);
+            }
+          }
+        }
+        const sc = assign.reduce((s, c) => s + c.avg, 0);
+        if (sc > bestScore) { bestScore = sc; bestAssign = assign.slice(); }
+      }
+      return { score: bestScore, assign: bestAssign };
+    }
+
+    // 每日 8~18 队全局最优规划（支持：好友借宠、冲高队锁定、排除 8 只 Mega 神兽、自动/手动停靠 3 图、实时动态派队）
     async function recommendUndergroundDailyPlanAsync(poolMons, themeKey, options = {}) {
       const yieldTick = () => new Promise((r) => setTimeout(r, 0));
-      const numTeams = Math.max(1, Math.min(12, options.numTeams || 10));
+      const numTeams = Math.max(1, Math.min(18, options.numTeams || 10));
       const startMode = options.startMode || 'auto-fast'; // 'auto-fast' | 'auto-max' | 固定层数
       const maxStartFloor = options.maxStartFloor || 150;
       const isMultiTerrain = themeKey === 'all';
@@ -1261,6 +1667,40 @@
       const activeThemes = Array.isArray(options.activeThemes) ? options.activeThemes : [];
       const onProgress = options.onProgress || (() => {});
       const isCancelled = options.isCancelled || (() => false);
+
+      const allowBorrow = !!options.allowBorrow;
+      const excludeMegaLegends = !!options.excludeMegaLegends;
+      const reserveRecordTeam = !!options.reserveRecordTeam;
+      const parkMode = options.parkMode || 'none'; // 'auto' | 'custom' | 'none'
+      const customParked = Array.isArray(options.parkedThemes) ? options.parkedThemes : [];
+      const planMode = options.planMode || 'global'; // 'global' | 'dynamic'
+      const precision = options.precision || 'std'; // 'fast' | 'std' | 'high'
+      const remainingRuns = options.remainingRuns != null ? Number(options.remainingRuns) : 10;
+      const recordAlreadyUsed = !!options.recordAlreadyUsed;
+
+      const useUpgraded = allowBorrow || excludeMegaLegends || reserveRecordTeam || parkMode !== 'none' || planMode === 'dynamic';
+      if (useUpgraded) {
+        return await recommendUndergroundUpgradedAsync(poolMons, themeKey, {
+          numTeams,
+          startMode,
+          maxStartFloor,
+          isMultiTerrain,
+          activeThemes,
+          allowBorrow,
+          excludeMegaLegends,
+          reserveRecordTeam,
+          parkMode,
+          customParked,
+          planMode,
+          precision,
+          remainingRuns,
+          recordAlreadyUsed,
+          allowMegaSwap: options.allowMegaSwap,
+          saveRaw: options.saveRaw,
+          onProgress,
+          isCancelled,
+        });
+      }
 
       const allThemes = U.THEMES || [];
       const themeByKey = Object.fromEntries(allThemes.map((th) => [th.key, th]));
@@ -1629,6 +2069,620 @@
 
       onProgress(100, `已完成 ${teams.length} 支每日远征队规划`);
       return { teams, totals, ranked: rankedTop, maxStartFloor, isMultiTerrain };
+    }
+
+    // 升级版地下通道推荐器：好友借宠（Top-3 替补）、冲高队锁定、排除 Mega 神兽、自动/手动停靠 3 图、9A+9B 联合优化、动态派队
+    async function recommendUndergroundUpgradedAsync(poolMons, themeKey, opts) {
+      const yieldTick = () => new Promise((r) => setTimeout(r, 0));
+      const {
+        numTeams, startMode, maxStartFloor, isMultiTerrain, activeThemes,
+        allowBorrow, excludeMegaLegends, reserveRecordTeam, parkMode, customParked,
+        planMode, precision, remainingRuns, recordAlreadyUsed, onProgress, isCancelled,
+      } = opts;
+
+      const allThemes = U.THEMES || [];
+      const themeByKey = Object.fromEntries(allThemes.map((th) => [th.key, th]));
+      const allThemeKeys = allThemes.map((th) => th.key);
+
+      const pCfg = precision === 'high'
+        ? { screenRuns: 8, poolRuns: 10, verifyRuns: 30, altRuns: 12, maxPoolPerTh: 26, bMaxPoolPerTh: 30 }
+        : precision === 'fast'
+          ? { screenRuns: 3, poolRuns: 0, verifyRuns: 10, altRuns: 4, maxPoolPerTh: 16, bMaxPoolPerTh: 20 }
+          : { screenRuns: 4, poolRuns: 0, verifyRuns: 14, altRuns: 6, maxPoolPerTh: 18, bMaxPoolPerTh: 22 };
+
+      const effStartFloor = (startMode !== 'auto-fast' && startMode !== 'auto-max' && startMode !== 'auto')
+        ? (Number(startMode) || 150)
+        : Math.min(maxStartFloor || 150, 150);
+
+      // 预处理候选池（排除 Mega 神兽、去重物理个体）
+      const rawValid = (poolMons || []).filter((m) => m && DEX[m.id] && !(excludeMegaLegends && isMegaLegend(m)) && !isBorrowedMon(m));
+      const validMons = expandPool(rawValid, opts).filter((m) => m && DEX[m.id] && !(excludeMegaLegends && isMegaLegend(m)));
+      const seenOwn = new Set();
+      const ownPool = [];
+      for (const m of validMons) {
+        if (!opts.allowMegaSwap) {
+          const ou = origUidOf(m);
+          if (ou && seenOwn.has(ou)) continue;
+          if (ou) seenOwn.add(ou);
+        }
+        ownPool.push(m);
+      }
+      if (ownPool.length < (allowBorrow ? 2 : 3)) {
+        return {
+          teams: [], totals: { cleared: 0, g0: 0, g1: 0, g2: 0, g3: 0, g4: 0, geoVal: 0, shards: 0, money: 0, starf: 0, plate: 0, estMin: 0, spearhead: 0, core: 0, filler: 0 },
+          ranked: [], maxStartFloor, isMultiTerrain, planMode, recordInfo: null, parkedThemes: [], parkedBackups: [], allowBorrow, excludeMegaLegends,
+        };
+      }
+
+      const borPool = allowBorrow ? buildUndergroundBorrowPool() : [];
+
+      // 缓存各精灵在各主题的启发式分（避免重复计算）
+      const scoreCache = new Map();
+      const getSc = (m, tk) => {
+        const k = m.uid + '|' + tk;
+        let v = scoreCache.get(k);
+        if (v === undefined) { v = scoreMonForUnderground(m, tk); scoreCache.set(k, v); }
+        return v;
+      };
+
+      // 生成某主题下候选队（2自备+1借宠 或 纯3自备），保证 pool 内每个精灵都至少出现若干次以便互斥求解
+      const buildThemeCands = (tk, monList, limit, allowPureFallback = false) => {
+        const sorted = [...monList].sort((a, b) => getSc(b, tk) - getSc(a, tk));
+        const bonusIds = UG_THEME_BONUS_BORS[tk] || [];
+        const borSorted = [...borPool].sort((a, b) => getSc(b, tk) - getSc(a, tk));
+        const thBors = allowBorrow
+          ? [...new Map([
+              ...bonusIds.map((id) => borPool.find((b) => b.id === id)).filter(Boolean),
+              ...borSorted.slice(0, 4),
+            ].map((b) => [b.id, b])).values()].slice(0, 6)
+          : [];
+
+        const pairs = [];
+        if (allowBorrow && thBors.length && !allowPureFallback) {
+          const cap = Math.min(26, sorted.length);
+          for (let i = 0; i < cap; i++) {
+            for (let j = i + 1; j < cap; j++) {
+              let best = null;
+              for (const b of thBors) {
+                const t = [sorted[i], sorted[j], b];
+                if (!isLegalUgTeam(t)) continue;
+                const bIdx = bonusIds.indexOf(b.id);
+                const h = getSc(sorted[i], tk) + getSc(sorted[j], tk) + getSc(b, tk) + (bIdx >= 0 ? (6 - bIdx) * 140 : 0);
+                if (!best || h > best.h) {
+                  best = { mons: t, h, ownUids: [origUidOf(sorted[i]) || sorted[i].uid, origUidOf(sorted[j]) || sorted[j].uid], tk };
+                }
+              }
+              if (best) pairs.push(best);
+            }
+          }
+        } else {
+          const cap = Math.min(14, sorted.length);
+          for (let i = 0; i < cap; i++) {
+            for (let j = i + 1; j < cap; j++) {
+              for (let k = j + 1; k < cap; k++) {
+                const t = [sorted[i], sorted[j], sorted[k]];
+                if (!isLegalUgTeam(t)) continue;
+                const h = getSc(t[0], tk) + getSc(t[1], tk) + getSc(t[2], tk);
+                pairs.push({
+                  mons: t,
+                  h,
+                  ownUids: t.map((m) => origUidOf(m) || m.uid),
+                  tk,
+                });
+              }
+            }
+          }
+        }
+        pairs.sort((a, b) => b.h - a.h);
+        const picked = [];
+        const seen = new Set();
+        const mCnt = new Map();
+        const add = (c) => {
+          const sig = c.ownUids.slice().sort().join('|');
+          if (seen.has(sig)) return false;
+          seen.add(sig);
+          picked.push(c);
+          for (const u of c.ownUids) mCnt.set(u, (mCnt.get(u) || 0) + 1);
+          return true;
+        };
+        // 先拿最强的前 35%，再强制做一轮“完全不重复宠”的梯队配对（确保互斥求解永远有解），最后补齐
+        for (const c of pairs.slice(0, Math.max(3, Math.floor(limit * 0.35)))) add(c);
+        const covUsed = new Set();
+        for (const c of pairs) {
+          if (picked.length >= Math.floor(limit * 0.85)) break;
+          if (c.ownUids.every((u) => !covUsed.has(u))) {
+            if (add(c)) for (const u of c.ownUids) covUsed.add(u);
+          }
+        }
+        for (const c of pairs) {
+          if (picked.length >= limit) break;
+          if (c.ownUids.some((u) => (mCnt.get(u) || 0) < 2)) add(c);
+        }
+        for (const c of pairs) {
+          if (picked.length >= limit) break;
+          add(c);
+        }
+        return picked;
+      };
+
+      // 对借宠队测试 Top 5 合法替代借宠，返回按真实模拟排序的 Top 3，并可自动升级为 #1 借宠
+      const auditAltBorrows = (teamMons, tk, seedBase) => {
+        if (!allowBorrow || !borPool.length) return { bestMons: teamMons, altBorrows: [], bestAvg: null };
+        const borIdx = teamMons.findIndex(isBorrowedMon);
+        if (borIdx < 0) return { bestMons: teamMons, altBorrows: [], bestAvg: null };
+        const ownPair = teamMons.filter((_, idx) => idx !== borIdx);
+        const bonusIds = UG_THEME_BONUS_BORS[tk] || [];
+        const legalBors = borPool
+          .filter((b) => isLegalUgTeam([...ownPair, b]))
+          .sort((a, b) => getSc(b, tk) - getSc(a, tk));
+        const candBors = [...new Map([
+          teamMons[borIdx],
+          ...bonusIds.map((id) => legalBors.find((b) => b.id === id)).filter(Boolean),
+          ...legalBors,
+        ].map((b) => [b.id, b])).values()].slice(0, 4);
+        const tested = [];
+        for (const b of candBors) {
+          const candTeam = [...ownPair, b];
+          const st = ugEvalTeamStats(candTeam, tk, effStartFloor, pCfg.altRuns, seedBase);
+          tested.push({ mon: b, team: candTeam, avgFloor: st.avgFloor });
+        }
+        tested.sort((a, b) => b.avgFloor - a.avgFloor);
+        const altBorrows = tested.slice(0, 3).map((x) => ({
+          id: x.mon.id,
+          name: DEX[x.mon.id]?.name || String(x.mon.id),
+          shiny: !!x.mon.shiny,
+          avgFloor: x.avgFloor,
+        }));
+        return { bestMons: tested[0]?.team || teamMons, altBorrows, bestAvg: tested[0]?.avgFloor ?? null };
+      };
+
+      const makeTeamRecord = (mons, tk, stats, meta = {}) => {
+        const thObj = themeByKey[tk] || allThemes[0];
+        const role = meta.isRecordTeam ? 'record' : (stats.avgFloor >= 200 ? 'spearhead' : stats.avgFloor >= 120 ? 'core' : 'filler');
+        return {
+          mons,
+          stats,
+          role,
+          isRecordTeam: !!meta.isRecordTeam,
+          overflowSaved: null,
+          altBorrows: meta.altBorrows || [],
+          themeKey: tk,
+          themeName: thObj.name,
+          themeTypes: thObj.types || [],
+          wave: meta.wave || 1,
+          isActiveBay: !!meta.isActiveBay,
+          label: meta.label || '',
+        };
+      };
+
+      const sumTotals = (teamsArr) => teamsArr.reduce((acc, t) => {
+        const l = t.stats.loot;
+        acc.cleared += l.cleared;
+        acc.g0 += l.g0; acc.g1 += l.g1; acc.g2 += l.g2; acc.g3 += l.g3; acc.g4 += (l.g4 || 0);
+        acc.geoVal += l.geoVal; acc.shards += l.shards; acc.money += l.money;
+        acc.starf += l.starf; acc.plate += l.plate; acc.estMin += l.estMin;
+        acc[t.role] = (acc[t.role] || 0) + 1;
+        return acc;
+      }, { cleared: 0, g0: 0, g1: 0, g2: 0, g3: 0, g4: 0, geoVal: 0, shards: 0, money: 0, starf: 0, plate: 0, estMin: 0, record: 0, spearhead: 0, core: 0, filler: 0 });
+
+      const buildRankedTop = () => {
+        const refThemes = isMultiTerrain ? allThemeKeys : [themeByKey[themeKey] ? themeKey : allThemeKeys[0]];
+        const rows = ownPool.map((m) => {
+          let sum = 0; let bestK = refThemes[0]; let bestV = -Infinity;
+          for (const tk of refThemes) {
+            const v = getSc(m, tk);
+            sum += v;
+            if (v > bestV) { bestV = v; bestK = tk; }
+          }
+          return { mon: m, score: sum / Math.max(1, refThemes.length), bestTheme: bestK, bestThemeName: themeByKey[bestK]?.name || bestK };
+        }).sort((a, b) => b.score - a.score);
+        const out = [];
+        const seen = new Set();
+        for (const r of rows) {
+          const ou = origUidOf(r.mon);
+          if (ou && seen.has(ou)) continue;
+          if (ou) seen.add(ou);
+          out.push(r);
+          if (out.length >= 18) break;
+        }
+        return out;
+      };
+
+      // Step A: 若勾选「保留 1 队专冲最高层」，先全图（剔除手动停靠图）锁定冲高纪录队
+      let recordInfo = null;
+      const customParkSet = new Set(parkMode === 'custom' ? customParked.filter((k) => themeByKey[k]) : []);
+      if (reserveRecordTeam) {
+        const recAllowed = (isMultiTerrain || planMode === 'dynamic')
+          ? allThemeKeys.filter((k) => !customParkSet.has(k))
+          : (themeByKey[themeKey] ? [themeKey] : allThemeKeys);
+        recordInfo = await findUndergroundRecordTeamAsync(ownPool, {
+          startFloor: effStartFloor,
+          allowBorrow,
+          excludeMegaLegends,
+          allowedThemes: recAllowed.length ? recAllowed : allThemeKeys,
+          precision,
+          onProgress,
+          isCancelled,
+        });
+        if (isCancelled()) return null;
+      }
+      const recOwnedUids = new Set(
+        recordInfo ? recordInfo.mons.filter((m) => !isBorrowedMon(m)).map((m) => origUidOf(m) || m.uid) : []
+      );
+
+      // Step B: 实时动态派队模式（针对当前选定单图输出 Top 3 方案）
+      if (planMode === 'dynamic') {
+        const tk = themeKey === 'all' ? (activeThemes[0] && themeByKey[activeThemes[0]] ? activeThemes[0] : (recordInfo?.themeKey || 'lush')) : themeKey;
+        const thObj = themeByKey[tk] || allThemes[0];
+        const isRecTheme = !!(recordInfo && recordInfo.themeKey === tk);
+        const holdRec = !!(reserveRecordTeam && recordInfo && !recordAlreadyUsed && remainingRuns > 1 && !isRecTheme);
+        const recReleased = !!(reserveRecordTeam && recordInfo && !recordAlreadyUsed && remainingRuns <= 1 && !isRecTheme);
+
+        onProgress(35, `正在为【${thObj.name}】动态评估最优派队方案…`);
+        await yieldTick();
+        if (isCancelled()) return null;
+
+        const dynOwn = ownPool.filter((m) => !(holdRec && recOwnedUids.has(origUidOf(m) || m.uid)));
+        const cands = buildThemeCands(tk, dynOwn, Math.max(24, pCfg.maxPoolPerTh), !allowBorrow);
+        const screened = [];
+        for (let i = 0; i < cands.length; i++) {
+          if (isCancelled()) return null;
+          const st = ugEvalTeamStats(cands[i].mons, tk, effStartFloor, pCfg.screenRuns, 33001 + i * 7);
+          screened.push({ ...cands[i], avg: st.avgFloor });
+        }
+        screened.sort((a, b) => b.avg - a.avg);
+
+        const teams = [];
+        const pickedSigs = new Set();
+
+        // 若正好刷出冲高图且冲高队全员可用、今日未用，则第 1 方案直接给冲高队！
+        if (isRecTheme && !recordAlreadyUsed && recordInfo) {
+          const allAvail = recordInfo.mons.every((m) => isBorrowedMon(m) || ownPool.some((x) => (origUidOf(x) || x.uid) === (origUidOf(m) || m.uid)));
+          if (allAvail) {
+            const sig = recordInfo.mons.map((m) => origUidOf(m) || m.uid).sort().join('|');
+            pickedSigs.add(sig);
+            teams.push(makeTeamRecord(recordInfo.mons, tk, recordInfo.stats, {
+              isRecordTeam: true,
+              isActiveBay: activeThemes.includes(tk),
+              label: '方案 1 · 冲高纪录队',
+            }));
+          }
+        }
+
+        const topVerify = screened.slice(0, 8);
+        const verified = [];
+        for (let i = 0; i < topVerify.length; i++) {
+          if (isCancelled()) return null;
+          const c = topVerify[i];
+          const sig = c.ownUids.slice().sort().join('|');
+          if (pickedSigs.has(sig)) continue;
+          const aud = auditAltBorrows(c.mons, tk, 44001 + i * 13);
+          const stats = ugEvalTeamStats(aud.bestMons, tk, effStartFloor, pCfg.verifyRuns, 66001 + i * 19);
+          verified.push({ mons: aud.bestMons, ownUids: c.ownUids, altBorrows: aud.altBorrows, stats });
+        }
+        verified.sort((a, b) => b.stats.avgFloor - a.stats.avgFloor);
+
+        // 选出最多 3 个方案（优先第 1 最强，后 2 个尽可能与前面有不同核心宠方便用户灵活留宠）
+        for (const v of verified) {
+          if (teams.length >= 3) break;
+          const sig = v.ownUids.slice().sort().join('|');
+          if (pickedSigs.has(sig)) continue;
+          pickedSigs.add(sig);
+          teams.push(makeTeamRecord(v.mons, tk, v.stats, {
+            isActiveBay: activeThemes.includes(tk),
+            altBorrows: v.altBorrows,
+            label: `方案 ${teams.length + 1}`,
+          }));
+        }
+
+        onProgress(100, `已完成【${thObj.name}】实时动态派队（${teams.length} 个方案）`);
+        return {
+          teams,
+          totals: sumTotals(teams),
+          ranked: buildRankedTop(),
+          maxStartFloor,
+          isMultiTerrain: false,
+          planMode: 'dynamic',
+          dynamicThemeKey: tk,
+          dynamicThemeName: thObj.name,
+          recordInfo,
+          recHeld: holdRec,
+          recReleased,
+          parkedThemes: [],
+          parkedBackups: [],
+          allowBorrow,
+          excludeMegaLegends,
+        };
+      }
+
+      // Step C: 全局排班模式
+      const nonRecOwn = ownPool.filter((m) => !recOwnedUids.has(origUidOf(m) || m.uid));
+      const nonRecCandidates = isMultiTerrain
+        ? allThemeKeys.filter((k) => (!recordInfo || k !== recordInfo.themeKey) && !customParkSet.has(k))
+        : (themeByKey[themeKey] ? [themeKey] : allThemeKeys);
+
+      // 挑选每个主题用于构建池的主力子集（避免 O(N^2) 过大）
+      const topOwnA = [...nonRecOwn].sort((a, b) => {
+        let sa = 0; let sb = 0;
+        for (const tk of nonRecCandidates) { sa += getSc(a, tk); sb += getSc(b, tk); }
+        return sb - sa;
+      }).slice(0, 26);
+
+      let parkedThemeKeys = [];
+      let activeNonRecKeys = [...nonRecCandidates];
+      const poolsA = {};
+
+      if (isMultiTerrain && parkMode === 'auto' && nonRecCandidates.length > 8) {
+        // 先在所有非冲高主题上快速建池 + 初筛，用于自动选出最差 3 图（先锁最弱 2 图，再全局联调最优第 3 停靠图）
+        for (let ti = 0; ti < nonRecCandidates.length; ti++) {
+          if (isCancelled()) return null;
+          const tk = nonRecCandidates[ti];
+          onProgress(
+            26 + Math.round((ti / nonRecCandidates.length) * 32),
+            `正在评估各主题战力与最优停靠槽（${themeByKey[tk]?.name || tk}）…`
+          );
+          await yieldTick();
+          const cands = buildThemeCands(tk, topOwnA, pCfg.maxPoolPerTh, !allowBorrow);
+          const screened = [];
+          for (let i = 0; i < cands.length; i++) {
+            const st = ugEvalTeamStats(cands[i].mons, tk, effStartFloor, pCfg.screenRuns, 21001 + ti * 29);
+            screened.push({ ...cands[i], avg: st.avgFloor });
+          }
+          screened.sort((a, b) => b.avg - a.avg);
+          // 对各主题 Top 2 候选加测至 >=8 局，消除小样本抖动导致误判停靠槽
+          const parkVerifyRuns = Math.max(8, pCfg.screenRuns);
+          for (let i = 0; i < Math.min(2, screened.length); i++) {
+            const st = ugEvalTeamStats(screened[i].mons, tk, effStartFloor, parkVerifyRuns, 29001 + ti * 31);
+            screened[i].avg = st.avgFloor;
+          }
+          screened.sort((a, b) => b.avg - a.avg);
+          poolsA[tk] = screened;
+        }
+        // 根据各图 Top 3 团队均层排升序：直接停靠最弱 2 图（防止单队偶发高分波动）
+        const top3Mean = (tk) => {
+          const arr = poolsA[tk] || [];
+          const n = Math.min(3, arr.length);
+          if (!n) return 0;
+          let sum = 0;
+          for (let i = 0; i < n; i++) sum += arr[i].avg;
+          return sum / n;
+        };
+        const byBest = [...nonRecCandidates].sort((a, b) => top3Mean(a) - top3Mean(b));
+        const p1 = byBest[0];
+        const p2 = byBest[1];
+        const restAfter2 = byBest.slice(2);
+        // 第 3 个停靠图：在前 5 弱图里逐个试停，用 150 次重启全局互斥求解找出 8 图总和最大方案！
+        const p3Cands = restAfter2.slice(0, Math.min(5, restAfter2.length));
+        let bestP3 = p3Cands[0];
+        let bestSum = -1;
+        for (const p3 of p3Cands) {
+          const try8 = restAfter2.filter((k) => k !== p3);
+          const sol = solveUgDisjoint(try8, poolsA, 150);
+          if (sol.score > bestSum) { bestSum = sol.score; bestP3 = p3; }
+        }
+        parkedThemeKeys = [p1, p2, bestP3].filter(Boolean);
+        activeNonRecKeys = nonRecCandidates.filter((k) => !parkedThemeKeys.includes(k));
+      } else {
+        if (parkMode === 'custom') parkedThemeKeys = [...customParkSet];
+        if (isMultiTerrain) {
+          for (let ti = 0; ti < activeNonRecKeys.length; ti++) {
+            if (isCancelled()) return null;
+            const tk = activeNonRecKeys[ti];
+            onProgress(
+              26 + Math.round((ti / Math.max(1, activeNonRecKeys.length)) * 32),
+              `正在构建 ${themeByKey[tk]?.name || tk} 候选队池…`
+            );
+            await yieldTick();
+            const cands = buildThemeCands(tk, topOwnA, pCfg.maxPoolPerTh, !allowBorrow);
+            const screened = [];
+            for (let i = 0; i < cands.length; i++) {
+              const st = ugEvalTeamStats(cands[i].mons, tk, effStartFloor, pCfg.screenRuns, 21001 + ti * 29);
+              screened.push({ ...cands[i], avg: st.avgFloor });
+            }
+            screened.sort((a, b) => b.avg - a.avg);
+            poolsA[tk] = screened;
+          }
+        }
+      }
+
+      // 若精度为 std/high，对活跃非冲高主题的 Top 10 候选再做一轮 poolRuns 复验，减少随机抖动
+      if (isMultiTerrain && pCfg.poolRuns > 0) {
+        for (let ti = 0; ti < activeNonRecKeys.length; ti++) {
+          if (isCancelled()) return null;
+          const tk = activeNonRecKeys[ti];
+          const topList = (poolsA[tk] || []).slice(0, 8);
+          for (let i = 0; i < topList.length; i++) {
+            const st = ugEvalTeamStats(topList[i].mons, tk, effStartFloor, pCfg.poolRuns, 51001 + ti * 37);
+            topList[i].avg = st.avgFloor;
+          }
+          (poolsA[tk] || []).sort((a, b) => b.avg - a.avg);
+        }
+      }
+
+      const finalTeams = [];
+      const usedOwned = new Set();
+
+      if (isMultiTerrain) {
+        const activeAllKeys = recordInfo ? [recordInfo.themeKey, ...activeNonRecKeys] : [...activeNonRecKeys];
+        // Wave 1: 冲高队 + 活跃非冲高 A 队联合互斥最优
+        const wave1Need = Math.min(activeNonRecKeys.length, Math.max(0, numTeams - (recordInfo ? 1 : 0)));
+        if (recordInfo) {
+          for (const u of recOwnedUids) usedOwned.add(u);
+          finalTeams.push({ tk: recordInfo.themeKey, wave: 1, mons: recordInfo.mons, isRecordTeam: true, preStats: recordInfo.stats });
+        }
+        // 多起点求解若偶发无解，则逐槽贪心补齐，保证绝不丢队
+        const fillMissingGreedy = (themeList, poolsMap, baseUsedSet) => {
+          const pickedAssign = new Array(themeList.length).fill(null);
+          const uSet = new Set(baseUsedSet);
+          for (let ti = 0; ti < themeList.length; ti++) {
+            const pool = poolsMap[themeList[ti]] || [];
+            const hit = pool.find((c) => c.ownUids.every((u) => !uSet.has(u)));
+            if (hit) {
+              pickedAssign[ti] = hit;
+              for (const u of hit.ownUids) uSet.add(u);
+            }
+          }
+          // 若池子内仍缺位，直接从全量剩余精灵快速凑一合法强队
+          for (let ti = 0; ti < themeList.length; ti++) {
+            if (pickedAssign[ti]) continue;
+            const tk = themeList[ti];
+            const rem = ownPool.filter((m) => !uSet.has(origUidOf(m) || m.uid));
+            if (rem.length < (allowBorrow ? 2 : 3)) continue;
+            const fbCands = buildThemeCands(tk, rem, 4, !allowBorrow);
+            if (!fbCands.length) continue;
+            let bestC = fbCands[0]; let bestA = -1;
+            for (const c of fbCands) {
+              const st = ugEvalTeamStats(c.mons, tk, effStartFloor, Math.min(3, pCfg.screenRuns), 61001 + ti * 13);
+              if (st.avgFloor > bestA) { bestA = st.avgFloor; bestC = c; }
+            }
+            pickedAssign[ti] = { ...bestC, avg: bestA };
+            for (const u of bestC.ownUids) uSet.add(u);
+          }
+          return pickedAssign;
+        };
+
+        const solA = solveUgDisjoint(activeNonRecKeys, poolsA, 250);
+        const assignA = solA.assign || fillMissingGreedy(activeNonRecKeys, poolsA, usedOwned);
+        const aEntries = assignA
+          .map((c, idx) => (c ? { tk: activeNonRecKeys[idx], wave: 1, mons: c.mons, ownUids: c.ownUids, estAvg: c.avg } : null))
+          .filter(Boolean)
+          .sort((a, b) => b.estAvg - a.estAvg);
+
+        for (let i = 0; i < Math.min(wave1Need, aEntries.length); i++) {
+          for (const u of aEntries[i].ownUids) usedOwned.add(u);
+          finalTeams.push(aEntries[i]);
+        }
+
+        // Wave 2: 若 numTeams > Wave 1（例如 10 队或 18 队完整 9A+9B），在剩余未占用精灵池中做互斥联合优化
+        const remNeed = numTeams - finalTeams.length;
+        if (remNeed > 0) {
+          const remPool = ownPool.filter((m) => !usedOwned.has(origUidOf(m) || m.uid));
+          if (remPool.length >= (allowBorrow ? 2 : 3)) {
+            const bThemes = activeAllKeys.slice(0, Math.min(remNeed, activeAllKeys.length));
+            const poolsB = {};
+            for (let ti = 0; ti < bThemes.length; ti++) {
+              if (isCancelled()) return null;
+              const tk = bThemes[ti];
+              onProgress(
+                62 + Math.round((ti / Math.max(1, bThemes.length)) * 16),
+                `正在优化第 2 轮零冲突 B 队（${themeByKey[tk]?.name || tk}）…`
+              );
+              await yieldTick();
+              const cands = buildThemeCands(tk, remPool, pCfg.bMaxPoolPerTh, !allowBorrow);
+              const screened = [];
+              for (let i = 0; i < cands.length; i++) {
+                const st = ugEvalTeamStats(cands[i].mons, tk, effStartFloor, pCfg.screenRuns, 71001 + ti * 23);
+                screened.push({ ...cands[i], avg: st.avgFloor });
+              }
+              screened.sort((a, b) => b.avg - a.avg);
+              poolsB[tk] = screened;
+            }
+            const solB = solveUgDisjoint(bThemes, poolsB, 250);
+            const assignB = solB.assign || fillMissingGreedy(bThemes, poolsB, usedOwned);
+            assignB.forEach((c, idx) => {
+              if (!c) return;
+              for (const u of c.ownUids) usedOwned.add(u);
+              finalTeams.push({ tk: bThemes[idx], wave: 2, mons: c.mons, ownUids: c.ownUids, estAvg: c.avg });
+            });
+          }
+        }
+      } else {
+        // 单地形模式：逐队选最优不重叠组合
+        const tk = themeByKey[themeKey] ? themeKey : allThemeKeys[0];
+        if (recordInfo && recordInfo.themeKey === tk) {
+          for (const u of recOwnedUids) usedOwned.add(u);
+          finalTeams.push({ tk, wave: 1, mons: recordInfo.mons, isRecordTeam: true, preStats: recordInfo.stats });
+        }
+        while (finalTeams.length < numTeams) {
+          if (isCancelled()) return null;
+          const rem = ownPool.filter((m) => !usedOwned.has(origUidOf(m) || m.uid));
+          if (rem.length < (allowBorrow ? 2 : 3)) break;
+          const cands = buildThemeCands(tk, rem, Math.min(18, pCfg.maxPoolPerTh), !allowBorrow);
+          if (!cands.length) break;
+          let bestC = null; let bestA = -1;
+          for (let i = 0; i < cands.length; i++) {
+            const st = ugEvalTeamStats(cands[i].mons, tk, effStartFloor, pCfg.screenRuns, 31001 + finalTeams.length * 17);
+            if (st.avgFloor > bestA) { bestA = st.avgFloor; bestC = cands[i]; }
+          }
+          if (!bestC) break;
+          for (const u of bestC.ownUids) usedOwned.add(u);
+          finalTeams.push({ tk, wave: finalTeams.length + 1, mons: bestC.mons, ownUids: bestC.ownUids, estAvg: bestA });
+        }
+      }
+
+      // 借宠 Top-3 实测升级 + 高精度无偏终评
+      const teams = [];
+      for (let i = 0; i < finalTeams.length; i++) {
+        if (isCancelled()) return null;
+        const ft = finalTeams[i];
+        onProgress(
+          78 + Math.round(((i + 1) / Math.max(1, finalTeams.length)) * 20),
+          `正在终评与审计借宠替补（第 ${i + 1}/${finalTeams.length} 队）…`
+        );
+        await yieldTick();
+        if (ft.isRecordTeam) {
+          const aud = auditAltBorrows(ft.mons, ft.tk, 93001 + i * 11);
+          const stats = ugEvalTeamStats(aud.bestMons, ft.tk, effStartFloor, Math.max(pCfg.verifyRuns, 24), 95001 + i * 17);
+          teams.push(makeTeamRecord(aud.bestMons, ft.tk, stats, {
+            isRecordTeam: true,
+            wave: ft.wave,
+            isActiveBay: activeThemes.includes(ft.tk),
+            altBorrows: aud.altBorrows,
+          }));
+          if (recordInfo) {
+            recordInfo = { ...recordInfo, mons: aud.bestMons, stats, p90Floor: stats.p90Floor, p95Floor: stats.p95Floor, maxFloor: stats.maxFloor, ge400Rate: stats.ge400Rate };
+          }
+        } else {
+          const aud = auditAltBorrows(ft.mons, ft.tk, 93001 + i * 11);
+          const stats = ugEvalTeamStats(aud.bestMons, ft.tk, effStartFloor, pCfg.verifyRuns, 95001 + i * 17);
+          teams.push(makeTeamRecord(aud.bestMons, ft.tk, stats, {
+            wave: ft.wave,
+            isActiveBay: activeThemes.includes(ft.tk),
+            altBorrows: aud.altBorrows,
+          }));
+        }
+      }
+
+      // 为停靠的烂图计算零冲突临时备用队（仅使用未上场的剩余宠 + 1 借宠）
+      const parkedBackups = [];
+      if (parkedThemeKeys.length) {
+        const spareMons = ownPool.filter((m) => !usedOwned.has(origUidOf(m) || m.uid));
+        if (spareMons.length >= (allowBorrow ? 2 : 3)) {
+          for (const pk of parkedThemeKeys) {
+            const cands = buildThemeCands(pk, spareMons, 8, !allowBorrow);
+            if (!cands.length) continue;
+            let bestC = cands[0]; let bestA = -1;
+            for (const c of cands.slice(0, 5)) {
+              const st = ugEvalTeamStats(c.mons, pk, effStartFloor, Math.max(4, pCfg.screenRuns), 98001);
+              if (st.avgFloor > bestA) { bestA = st.avgFloor; bestC = c; }
+            }
+            const thObj = themeByKey[pk] || allThemes[0];
+            parkedBackups.push({
+              themeKey: pk,
+              themeName: thObj.name,
+              themeTypes: thObj.types || [],
+              mons: bestC.mons,
+              avgFloor: bestA,
+              startFloor: effStartFloor,
+            });
+          }
+        }
+      }
+
+      onProgress(100, `已完成 ${teams.length} 支优化远征队规划`);
+      return {
+        teams,
+        totals: sumTotals(teams),
+        ranked: buildRankedTop(),
+        maxStartFloor,
+        isMultiTerrain,
+        planMode: 'global',
+        recordInfo,
+        parkedThemes: parkedThemeKeys,
+        parkedBackups,
+        allowBorrow,
+        excludeMegaLegends,
+      };
     }
 
     /* ======================================================================
@@ -2774,6 +3828,7 @@
       evaluateUndergroundTeam,
       simulateUndergroundCustomAsync,
       scoreMonForUnderground,
+      findUndergroundRecordTeamAsync,
       recommendUndergroundTeams,
       recommendUndergroundDailyPlanAsync,
       candyLevelOf,

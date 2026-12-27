@@ -1103,6 +1103,103 @@ textarea { width: 100%; resize: vertical; font-family: ui-monospace, Consolas, m
   margin: 6px 0;
   font-size: 12.5px;
 }
+.pred-alerts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(56, 189, 248, 0.06);
+  border: 1px solid rgba(56, 189, 248, 0.2);
+}
+.pred-alert-btn {
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: #e2e8f0;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  transition: transform 0.12s, background 0.12s;
+}
+.pred-alert-btn:hover { transform: translateY(-1px); background: rgba(255, 255, 255, 0.12); }
+.pred-alert-btn.shiny { border-color: rgba(56, 189, 248, 0.45); color: #7dd3fc; background: rgba(56, 189, 248, 0.14); }
+.pred-alert-btn.ok { border-color: rgba(52, 211, 153, 0.45); color: #6ee7b7; background: rgba(52, 211, 153, 0.14); }
+.pred-alert-btn.warn { border-color: rgba(251, 146, 60, 0.45); color: #fdba74; background: rgba(251, 146, 60, 0.14); }
+.pred-alert-btn.purp { border-color: rgba(192, 132, 252, 0.45); color: #d8b4fe; background: rgba(192, 132, 252, 0.14); }
+.pred-note {
+  font-size: 12px;
+  color: var(--muted, #8e9bb5);
+  background: rgba(255, 255, 255, 0.03);
+  border-left: 3px solid rgba(255, 203, 5, 0.55);
+  padding: 7px 10px;
+  border-radius: 6px;
+  margin-bottom: 12px;
+  line-height: 1.5;
+}
+.pred-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 8px 0 10px;
+}
+.pred-controls select, .pred-controls input {
+  background: #0f1624;
+  color: #e6edf3;
+  border: 1px solid var(--border, #2a3347);
+  border-radius: 8px;
+  padding: 5px 9px;
+  font-size: 12.5px;
+}
+.pred-run-card {
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+.pred-run-hd {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.pred-stock-hi {
+  outline: 1px solid rgba(52, 211, 153, 0.45);
+}
+.pred-egg-seq {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 7px;
+  margin-top: 8px;
+}
+.pred-egg-item {
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
+  padding: 7px 9px;
+  font-size: 12px;
+}
+.pred-egg-item.hit-cur {
+  border-color: rgba(56, 189, 248, 0.7);
+  background: rgba(56, 189, 248, 0.14);
+}
+.pred-egg-item.hit-sp {
+  border-color: rgba(250, 204, 21, 0.5);
+  background: rgba(250, 204, 21, 0.08);
+}
+body.plugin-mode .topbar {
+  padding: 8px 12px;
+  gap: 8px;
+}
+body.plugin-mode .brand h1 {
+  font-size: 14px;
+}
 @media (max-width: 768px) {
   .pred-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
   .pred-stat { padding: 7px 9px; }
@@ -1112,4 +1209,117 @@ textarea { width: 100%; resize: vertical; font-family: ui-monospace, Consolas, m
   .pred-table { font-size: 12px; }
   .pred-table th, .pred-table td { padding: 7px 6px; }
   .pred-subcard { padding: 10px 11px; }
+}
+
+/* 地下通道高阶搜索与停靠槽样式 */
+.farm-controls-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 10px;
+  padding: 9px 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 12.5px;
+}
+.farm-controls-sub .ug-adv-field {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+.farm-controls-sub .ug-adv-field span {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.ug-park-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 8px 12px;
+  background: rgba(15, 23, 42, 0.45);
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+}
+.ug-park-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: #cfd8eb;
+  font-size: 12px;
+  cursor: pointer;
+  transition: 0.12s ease;
+}
+.ug-park-chip:hover { filter: brightness(1.15); }
+.ug-park-chip.active {
+  background: rgba(255, 107, 107, 0.2);
+  border-color: rgba(255, 107, 107, 0.55);
+  color: #ffd1d1;
+  font-weight: 600;
+}
+.tag.borrow-tag {
+  background: rgba(56, 189, 248, 0.22);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  font-weight: 700;
+  padding: 0 5px;
+}
+.tag.record-tag {
+  background: linear-gradient(135deg, rgba(245, 185, 66, 0.32), rgba(230, 138, 46, 0.28));
+  color: #fde68a;
+  border: 1px solid rgba(245, 185, 66, 0.65);
+  font-weight: 700;
+}
+.rec-card.is-record {
+  border-color: rgba(245, 185, 66, 0.65);
+  box-shadow: 0 0 0 1px rgba(245, 185, 66, 0.22), 0 6px 22px rgba(245, 185, 66, 0.08);
+}
+.ug-alt-borrows {
+  margin-top: 6px;
+  padding: 5px 8px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.2);
+  border-radius: 7px;
+  font-size: 11.5px;
+  color: #bae6fd;
+}
+.ug-park-banner {
+  margin-top: 6px;
+  padding: 7px 10px;
+  background: rgba(245, 185, 66, 0.09);
+  border: 1px solid rgba(245, 185, 66, 0.32);
+  border-radius: 8px;
+  font-size: 12px;
+  color: #fde68a;
+  line-height: 1.5;
+}
+.ug-quick-theme-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.ug-quick-theme-btn {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.ug-quick-theme-btn.is-bay {
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #7dd3fc;
+}
+.ug-quick-theme-btn.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
 }

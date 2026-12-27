@@ -59,6 +59,13 @@
       .flatMap((s) => s?.mons || [])
       .filter((m) => isObj(m) && m.id)
       .map((m) => ({ ...m, _source: 'under' }));
+    const lentMons = isObj(data.fl?.copies)
+      ? Object.values(data.fl.copies)
+          .filter((m) => isObj(m) && m.id && m.uid)
+          .map((m) => ({ ...m, _source: 'lent' }))
+      : [];
+    const lentByUid = {};
+    for (const m of lentMons) lentByUid[m.uid] = m;
 
     const allMons = [
       ...pcMons.map((m) => ({ ...m, _source: 'pc' })),
@@ -73,6 +80,8 @@
       elite: isObj(data.elite) ? data.elite : {},
       eliteLeague: isObj(data.eliteLeague) ? data.eliteLeague : {},
       mons: allMons,
+      lentMons,
+      lentByUid,
       pcCount: pcMons.length,
       pensionCount: pensionMons.length,
       underCount: underMons.length,
