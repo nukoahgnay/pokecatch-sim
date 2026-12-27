@@ -164,7 +164,7 @@
 
         <div class="panel" id="auto-panel">
           <div class="panel-hd">
-            <h2>⚡ 自动高胜率阵容推荐</h2>
+            <h2 id="auto-panel-title">⚡ 自动高胜率阵容推荐</h2>
             <div class="auto-opts">
               <label class="chk" title="包含培育屋与地下矿洞中的宝可梦">
                 <input type="checkbox" id="opt-include-away" checked />
@@ -174,6 +174,10 @@
                 <input type="checkbox" id="opt-allow-mega-swap" />
                 <span>🔧 允许超级石拆装</span>
               </label>
+              <select id="opt-search-priority" title="选择自动搜索优化目标：胜率优先力求最高通关率；速度优先在稳赢（≥95% 胜率）前提下极力压缩回合数与总动作数，适合日常刷闪/速刷">
+                <option value="winrate" selected>🎯 胜率优先</option>
+                <option value="speed">🚀 速度优先（速刷）</option>
+              </select>
               <select id="auto-pool-mode" title="自动配队候选池来源">
                 <option value="box">从我的存档盒子搜索</option>
                 <option value="dex-r0">全图鉴模板（Lv100 R0）</option>

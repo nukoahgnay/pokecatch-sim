@@ -442,6 +442,7 @@ function extractGameData(G, win, build) {
         eliteKnobs: eliteTiers,
         chromaKnobs,
         weather: 'weather' in z ? z.weather : null,
+        weatherDamage: z.weatherDamage ? { ...z.weatherDamage } : null,
         when: z.when || null,
         moon: z.moon || null,
         counter: z.counter || null,

@@ -44,6 +44,7 @@
     noLegend: false,
     includeAway: true,
     autoPoolMode: 'box',
+    searchPriority: 'winrate', // 'winrate'（胜率优先）| 'speed'（速度优先，≥95% 稳赢前提下最小化回合与动作数）
     allowMegaSwap: !!engine.DEFAULT_ALLOW_MEGA_SWAP, // v0.6.24+ 默认关闭拆石；勾选即可恢复拆装预演
     autoRunning: false,
     autoCancelled: false,
@@ -640,6 +641,10 @@
         <div class="kv"><span>灼毒单跳</span><b>HP/${hurtDiv} (${Math.floor(cfg.bossHp / hurtDiv)})</b></div>
         <div class="kv"><span>反击技能</span><b>${esc(counterName)}</b></div>
         <div class="kv"><span>满怒爆发</span><b>${esc(burstName)}</b></div>
+        ${boss.weatherDamage && (state.weather || null) === (boss.weather || null)
+          ? `<div class="kv" style="grid-column:1/-1;"><span>🌦️ 专属天气倍率覆写</span><b>${Object.entries(boss.weatherDamage).map(([k, v]) => `${TYPES[k]?.name || k} ×${v}`).join(' · ')}</b></div>`
+          : ''
+        }
         ${state.eliteTier === 0
           ? `<div class="kv" style="grid-column:1/-1;"><span>普通气场 Aura（受非闪高Rank影响）</span><b>×${cfg.aura.toFixed(3)}</b></div>`
           : `<div class="kv" style="grid-column:1/-1;"><span>精英规则（v0.6+）</span><b>限 ${C.ELITE.LEGENDS} 神兽 / 1 Mega · 超阶按 1/10 计</b></div>`
@@ -848,7 +853,7 @@
           <div class="wr-sub">${res.isLeague ? '全连战通关率 · ' : ''}${verdict} · 95% 区间 ±${margin}%（${res.wins} 胜 / ${res.losses} 负）</div>
         </div>
         <div class="wr-kpis">
-          <div><span>平均回合</span><b>${res.avgTurns.toFixed(1)}</b></div>
+          <div title="${!res.isLeague && res.avgActions ? `场均总动作数约 ${res.avgActions.toFixed(1)}（含攻防/反击/爆发动画）` : ''}"><span>平均回合</span><b>${res.avgTurns.toFixed(1)}${!res.isLeague && res.avgWinActions && res.wins ? ` <small class="muted" style="font-weight:400;font-size:11px;">(${Math.round(res.avgWinActions)}动)</small>` : ''}</b></div>
           <div><span>胜局存活</span><b>${res.wins ? res.avgSurvivors.toFixed(2) + ' 只' : '—'}</b></div>
           ${res.isLeague
             ? `<div><span>最弱关胜率</span><b>${((1 - res.avgLossBossHpPct) * 100).toFixed(1)}%</b></div>`
@@ -1038,6 +1043,7 @@
     $('#auto-progress-text').textContent = '开始搜索…';
 
     const t0 = performance.now();
+    const speedPriority = state.searchPriority === 'speed';
     try {
       let results;
       if (isLeagueMode()) {
@@ -1046,6 +1052,7 @@
           isNight: state.isNight,
           autoSwitch: state.autoSwitch,
           allowMegaSwap: state.allowMegaSwap,
+          speedPriority,
           fastRuns: 25,
           midRuns: 80,
           verifyRuns: Math.max(200, Math.min(state.runs, 400)),
@@ -1062,6 +1069,7 @@
           isNight: state.isNight,
           weather: state.weather || null,
           allowMegaSwap: state.allowMegaSwap,
+          speedPriority,
           fastRuns: 40,
           midRuns: 120,
           verifyRuns: Math.max(300, Math.min(state.runs, 600)),
@@ -1074,7 +1082,7 @@
         });
       }
       if (!state.autoCancelled) {
-        state.lastAuto = { results, ms: Math.round(performance.now() - t0) };
+        state.lastAuto = { results, ms: Math.round(performance.now() - t0), speedPriority };
         renderAutoResults();
       }
     } finally {
@@ -1086,32 +1094,46 @@
 
   function renderAutoResults() {
     const body = $('#auto-results-body');
+    const isSpeedUI = state.searchPriority === 'speed';
     if (!state.lastAuto) {
       body.innerHTML = `
         <div class="empty-hint">
-          点击「⚡ 自动搜索高胜率阵容」，算法会自动遵守对应规则（精英神兽与精英联盟均限 1 神兽 + 1 Mega、禁止重复物种），从你的盒子或全图鉴里搜出 Top 3 最高胜率阵容，并自动检测可禁用的干扰变化技。（勾选上方「🔧 允许超级石拆装」可预演拆石/换石组合）
+          ${isSpeedUI
+            ? '当前已开启 <b>🚀 速度优先（速刷）</b>：点击「🚀 自动搜索速刷阵容」，算法会在确保稳赢（≥95% 胜率）的前提下极力压缩回合数与总动作数，并自动检测拖慢节奏的变化技禁招优化。'
+            : '点击「⚡ 自动搜索高胜率阵容」，算法会自动遵守对应规则（精英神兽与精英联盟均限 1 神兽 + 1 Mega、禁止重复物种），从你的盒子或全图鉴里搜出 Top 3 最高胜率阵容，并自动检测可禁用的干扰变化技。（勾选上方「🔧 允许超级石拆装」可预演拆石/换石组合）'}
         </div>`;
       return;
     }
-    const { results, ms } = state.lastAuto;
+    const { results, ms, speedPriority } = state.lastAuto;
     if (!results.length) {
       body.innerHTML = '<div class="empty-hint">未找到符合规则的可用阵容。</div>';
       return;
     }
 
     body.innerHTML = `
-      <div class="muted small" style="margin-bottom:8px;">搜索完成（耗时 ${(ms / 1000).toFixed(2)} 秒），按精确复验胜率排序：</div>
+      <div class="muted small" style="margin-bottom:8px;">搜索完成（耗时 ${(ms / 1000).toFixed(2)} 秒），${speedPriority ? '<b>🚀 速度优先</b>（≥95% 胜率下按最短回合与最少动作排序）' : '按精确复验胜率排序'}：</div>
       <div class="rec-list">
         ${results.map((r, idx) => {
           const wr = r.stats.winRate;
           const cls = wrClass(wr);
+          const actStr = (!r.stats.isLeague && r.stats.avgWinActions > 0) ? ` / 约 ${Math.round(r.stats.avgWinActions)} 动作` : '';
           const subText = r.stats.isLeague
-            ? `最弱关 ${((1 - r.stats.avgLossBossHpPct) * 100).toFixed(0)}% · 均 ${r.stats.avgTurns.toFixed(0)} 回合`
-            : (wr > 0 ? `胜局均 ${r.stats.avgWinTurns.toFixed(1)} 回合 · 存活 ${r.stats.avgSurvivors.toFixed(1)} 只` : `败局 Boss 剩血 ${(r.stats.avgLossBossHpPct * 100).toFixed(1)}%`);
+            ? `最弱关 ${((1 - r.stats.avgLossBossHpPct) * 100).toFixed(0)}% · 均 ${r.stats.avgTurns.toFixed(1)} 回合`
+            : (wr > 0 ? `胜局均 ${r.stats.avgWinTurns.toFixed(1)} 回合${actStr} · 存活 ${r.stats.avgSurvivors.toFixed(1)} 只` : `败局 Boss 剩血 ${(r.stats.avgLossBossHpPct * 100).toFixed(1)}%`);
+          const speedTag = (speedPriority && wr > 0)
+            ? `<span class="tag new-clear" style="margin-left:6px;">🚀 ${(r.stats.isLeague ? r.stats.avgTurns : r.stats.avgWinTurns).toFixed(1)} 回合</span>`
+            : '';
           const banTips = Array.isArray(r.banTips) ? r.banTips : [];
           const banHtml = banTips.length ? `
             <div style="margin-top:6px;padding:6px 8px;border-radius:6px;background:rgba(245,197,24,0.08);border:1px solid rgba(245,197,24,0.25);font-size:11.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-              <span>💡 <b>禁招优化</b>：${banTips.map((bt) => `禁用 <b>${esc(bt.monName)}</b> 的「${esc(bt.moveName)}」(${bt.deltaWr >= 0.01 ? `+${(bt.deltaWr * 100).toFixed(1)}% 胜率 → ${(bt.afterWr * 100).toFixed(1)}%` : `Boss 多掉 ${(bt.deltaLossHp * 100).toFixed(1)}% 血`})`).join('；')}</span>
+              <span>💡 <b>禁招优化</b>：${banTips.map((bt) => {
+                const effDesc = bt.speedGain
+                  ? `提速 -${(bt.deltaTurns || 0).toFixed(1)} 回合${bt.deltaActions >= 1 ? ` / -${Math.round(bt.deltaActions)} 动作` : ''} → ${(bt.afterTurns || 0).toFixed(1)} 回合`
+                  : (bt.deltaWr >= 0.01
+                    ? `+${(bt.deltaWr * 100).toFixed(1)}% 胜率 → ${(bt.afterWr * 100).toFixed(1)}%`
+                    : `Boss 多掉 ${(bt.deltaLossHp * 100).toFixed(1)}% 血`);
+                return `禁用 <b>${esc(bt.monName)}</b> 的「${esc(bt.moveName)}」(${effDesc})`;
+              }).join('；')}</span>
               <button class="btn ghost xs" data-apply-ban="${idx}">套用禁招并重测</button>
             </div>
           ` : '';
@@ -1120,7 +1142,7 @@
               <div class="rec-hd">
                 <div>
                   <span class="tag rank">推荐 #${idx + 1}</span>
-                  <span class="rec-wr wr-big ${cls}" style="font-size:19px;margin-left:6px;">${(wr * 100).toFixed(1)}%</span>
+                  <span class="rec-wr wr-big ${cls}" style="font-size:19px;margin-left:6px;">${(wr * 100).toFixed(1)}%</span>${speedTag}
                   <span class="muted small" style="margin-left:6px;">${subText}</span>
                 </div>
                 <button class="btn primary small" data-apply-rec="${idx}">一键套用</button>
@@ -3385,6 +3407,7 @@
       state.weather = e.target.value;
       state.lastSim = null;
       invalidateScoreCache();
+      renderTargetDetail();
       renderTeamSlots();
       renderPicker();
       renderSimResult();
@@ -3425,6 +3448,13 @@
     $('#opt-include-away').addEventListener('change', (e) => {
       state.includeAway = e.target.checked;
       renderPicker();
+    });
+    $('#opt-search-priority')?.addEventListener('change', (e) => {
+      state.searchPriority = e.target.value === 'speed' ? 'speed' : 'winrate';
+      const isSpd = state.searchPriority === 'speed';
+      if ($('#btn-auto-team')) $('#btn-auto-team').textContent = isSpd ? '🚀 自动搜索速刷阵容' : '⚡ 自动搜索高胜率阵容';
+      if ($('#auto-panel-title')) $('#auto-panel-title').textContent = isSpd ? '🚀 自动速刷阵容推荐' : '⚡ 自动高胜率阵容推荐';
+      if (!state.lastAuto) renderAutoResults();
     });
     $('#auto-pool-mode').addEventListener('change', (e) => {
       state.autoPoolMode = e.target.value;

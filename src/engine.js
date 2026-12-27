@@ -481,10 +481,17 @@
       return raw ? eff : Math.min(C.TYPE_EFF_MAX, Math.max(C.TYPE_EFF_MIN, eff));
     }
 
-    function weatherMult(weatherKey, isNight, moveType) {
-      const wMult = weatherKey && WEATHER[weatherKey]?.damage?.[moveType] != null
-        ? WEATHER[weatherKey].damage[moveType]
-        : 1;
+    function resolveBossWeatherDamage(boss, weatherKey, explicitWeatherDamage) {
+      if (explicitWeatherDamage !== undefined) return explicitWeatherDamage;
+      if (!boss?.weatherDamage) return null;
+      const bossW = boss.weather || null;
+      const curW = weatherKey || null;
+      return curW === bossW ? boss.weatherDamage : null;
+    }
+
+    function weatherMult(weatherKey, isNight, moveType, weatherDamage = null) {
+      const dmgMap = weatherDamage || (weatherKey ? WEATHER[weatherKey]?.damage : null);
+      const wMult = dmgMap && dmgMap[moveType] != null ? dmgMap[moveType] : 1;
       const nMult = isNight && C.NIGHT_DAMAGE?.[moveType] != null ? C.NIGHT_DAMAGE[moveType] : 1;
       return wMult * nMult;
     }
@@ -771,6 +778,7 @@
       const eliteTier = options.eliteTier || 0;
       const isNight = options.isNight ?? (boss.when === 'night' || !!boss.moon);
       const weatherKey = options.weather !== undefined ? options.weather : boss.weather;
+      const weatherDamage = resolveBossWeatherDamage(boss, weatherKey, options.weatherDamage);
       const rng = options.rng || Math.random;
       const recordMeter = !!options.meter;
 
@@ -778,10 +786,10 @@
       const zoneLevel = cfg.zoneLevel;
       const cn = cfg.enemyPower;
 
-      // 预计算本场 18 属性天气+昼夜倍率表
+      // 预计算本场 18 属性天气+昼夜倍率表（含周二传说超级首领专属 weatherDamage 覆写）
       const wMultByType = options._wMultByType || (() => {
         const map = Object.create(null);
-        for (const t of Object.keys(DATA.types)) map[t] = weatherMult(weatherKey, isNight, t);
+        for (const t of Object.keys(DATA.types)) map[t] = weatherMult(weatherKey, isNight, t, weatherDamage);
         return map;
       })();
 
@@ -850,6 +858,7 @@
         power: cfg.power,
         turn: 0,
         calm: 0,
+        actions: 0,
         queue: [],
         sr: Object.create(null),
       };
@@ -1127,19 +1136,20 @@
           if (lost < Math.min(ST.bossStatus.LOCK_MAX, mon.stCap ?? Infinity) &&
               (st === 'sleep' ? lost < mon.sleep : rng() >= ST.thaw)) {
             mon.lost = lost + 1;
+            battle.actions += 0.5;
             return true;
           }
           clearBossLockStatus(mon);
         } else if (st === 'sleep') {
-          if (mon.sleep > 0) { mon.sleep--; return true; }
+          if (mon.sleep > 0) { mon.sleep--; battle.actions += 0.5; return true; }
           delete mon.status;
           delete mon.sleep;
         } else if (st === 'freeze') {
-          if (rng() >= ST.thaw) return true;
+          if (rng() >= ST.thaw) { battle.actions += 0.5; return true; }
           delete mon.status;
         } else if (st === 'paralysis') {
           mon.bit = (mon.bit || 0) + 1;
-          if (rng() < ST.fullPara) return true;
+          if (rng() < ST.fullPara) { battle.actions += 0.5; return true; }
         }
 
         if (mon.confused) {
@@ -1148,6 +1158,7 @@
           } else if (rng() < ST.confSelfHit) {
             const dmg = Math.max(1, Math.floor((2 * mon._lv / 5 + 2) * 40 * mon._st.atk / mon._st.def / 50 + 2));
             battle.calm = 0;
+            battle.actions += 0.75;
             mon.hp = Math.max(0, mon.hp - dmg);
             if (isAlly && mon.hp <= 0 && meter) meter.ko[mon.uid] = 1;
             return true;
@@ -1171,6 +1182,7 @@
         const isBoss = !isAlly && mon.rageMax != null;
         const dmg = Math.max(1, Math.floor(mon._maxHp / (isBoss ? bossHurtDiv(mon) : 8)));
         battle.calm = 0;
+        battle.actions += 0.5;
         mon.hp = Math.max(0, mon.hp - dmg);
         if (meter && isBoss && meter.dotOwner) {
           meter.dealt[meter.dotOwner] = (meter.dealt[meter.dotOwner] || 0) + dmg;
@@ -1186,6 +1198,7 @@
       }
 
       function doAttack(att, def, isAlly, allyIdx) {
+        battle.actions += 1;
         const ko = pickKoMove(att, def, isAlly, allyIdx);
         const stMv = !ko ? pickStatusMove(att, def) : null;
         if (stMv) {
@@ -1207,8 +1220,10 @@
         if (!isAlly) scaleAttack(res, cn);
         if (res.damage) battle.calm = 0;
         capHitsToHp(res, def);
+        if (res.hits && res.hits.length > 1) battle.actions += (res.hits.length - 1) * 0.35;
         const prevHp = def.hp;
         def.hp = Math.max(0, def.hp - res.damage);
+        if (!isAlly && prevHp > 0 && def.hp <= 0) battle.actions += 0.6;
         applyDrain(att, res, prevHp);
         if (meter) {
           if (isAlly && res.damage > 0) meter.dealt[att.uid] = (meter.dealt[att.uid] || 0) + res.damage;
@@ -1250,7 +1265,9 @@
             battle.calm = 0;
           }
           capHitsToHp(res, t);
+          const prevHp = t.hp;
           t.hp = Math.max(0, t.hp - res.damage);
+          if (prevHp > 0 && t.hp <= 0) battle.actions += 0.6;
           if (meter) {
             if (res.damage > 0) meter.taken[t.uid] = (meter.taken[t.uid] || 0) + res.damage;
             if (t.hp <= 0) meter.ko[t.uid] = 1;
@@ -1259,8 +1276,10 @@
 
         if (isBurst) {
           foe.rage = 0;
+          battle.actions += 2.5 + 0.1 * targets.length;
           for (let i = 0; i < targets.length; i++) strike(targets[i], C.LEGEND_ZONE.BURST);
         } else {
+          battle.actions += 1;
           const t = targets[Math.floor(rng() * targets.length)];
           strike(t, C.LEGEND_ZONE.COUNTER);
         }
@@ -1335,6 +1354,7 @@
         won,
         reason,
         turns: battle.turn,
+        actions: battle.actions,
         bossHpLeft: foe.hp,
         bossMaxHp,
         bossHpPct: foe.hp / bossMaxHp,
@@ -1355,12 +1375,13 @@
       const eliteTier = options.eliteTier || 0;
       const isNight = options.isNight ?? (boss.when === 'night' || !!boss.moon);
       const weather = options.weather !== undefined ? options.weather : boss.weather;
+      const weatherDamage = resolveBossWeatherDamage(boss, weather, options.weatherDamage);
 
       const cfg = getBossConfig(boss, eliteTier, teamInputs);
       const wMultByType = Object.create(null);
-      for (const t of Object.keys(DATA.types)) wMultByType[t] = weatherMult(weather, isNight, t);
+      for (const t of Object.keys(DATA.types)) wMultByType[t] = weatherMult(weather, isNight, t, weatherDamage);
 
-      let wins = 0, totalTurns = 0, winTurns = 0, totalSurvivors = 0;
+      let wins = 0, totalTurns = 0, winTurns = 0, totalActions = 0, winActions = 0, totalSurvivors = 0;
       let lossBossHpSum = 0, losses = 0, stalls = 0;
 
       const perMon = Object.create(null);
@@ -1375,10 +1396,12 @@
       for (let r = 0; r < runs; r++) {
         const res = simulateOneBattle(teamInputs, boss, simOpts);
         totalTurns += res.turns;
+        totalActions += res.actions;
         if (res.reason === 'stall') stalls++;
         if (res.won) {
           wins++;
           winTurns += res.turns;
+          winActions += res.actions;
           totalSurvivors += res.survivors;
         } else {
           losses++;
@@ -1408,6 +1431,8 @@
         margin95,
         avgTurns: totalTurns / runs,
         avgWinTurns: wins ? winTurns / wins : 0,
+        avgActions: totalActions / runs,
+        avgWinActions: wins ? winActions / wins : 0,
         avgSurvivors: wins ? totalSurvivors / wins : 0,
         avgLossBossHpPct: losses ? lossBossHpSum / losses : 0,
         bossMaxHp: cfg.bossHp,
@@ -1428,7 +1453,7 @@
 
     /* ---------------- 单体快速启发式评分（供自动配队初筛与后续“推荐养成”复用） ---------------- */
 
-    function expectedMoveDps(att, def, zoneLevel, weatherKey, isNight, forcedKey = null, eliteTier = 0) {
+    function expectedMoveDps(att, def, zoneLevel, weatherKey, isNight, forcedKey = null, eliteTier = 0, weatherDamage = null) {
       if (att.id === DITTO_ID && def.id !== DITTO_ID) att = { ...att, id: def.id };
       const aTypes = DEX[att.id].types;
       const dTypes = DEX[def.id].types;
@@ -1445,7 +1470,7 @@
         if (pw <= 0) continue;
         const isPhys = m.cat === 'phys';
         const base = (2 * aLv / 5 + 2) * pw * (isPhys ? aSt.atk : aSt.spa) / Math.max(1, isPhys ? dSt.def : dSt.spd) / 50 + 2;
-        const val = base * (MOVE_ACC_CACHE[key] / 100) * (aTypes.includes(m.type) ? 1.5 : 1) * weatherMult(weatherKey, isNight, m.type) * typeEff(m.type, dTypes);
+        const val = base * (MOVE_ACC_CACHE[key] / 100) * (aTypes.includes(m.type) ? 1.5 : 1) * weatherMult(weatherKey, isNight, m.type, weatherDamage) * typeEff(m.type, dTypes);
         if (val > best) best = val;
       }
       return best * (C.LEVEL_GAP ** (aLv - dLv));
@@ -1455,15 +1480,16 @@
       const eliteTier = options.eliteTier || 0;
       const isNight = options.isNight ?? (boss.when === 'night' || !!boss.moon);
       const weatherKey = options.weather !== undefined ? options.weather : boss.weather;
+      const weatherDamage = resolveBossWeatherDamage(boss, weatherKey, options.weatherDamage);
       const cfg = getBossConfig(boss, eliteTier, [mon]);
       const zoneLevel = cfg.zoneLevel;
       const foe = cfg.enemyTemplate;
 
       const ally = { ...mon, foe: false };
       const allyHp = maxHpOf(ally, zoneLevel, true, cfg.elite);
-      const allyDps = expectedMoveDps(ally, foe, zoneLevel, weatherKey, isNight, null, cfg.elite);
-      const bossDpsDirect = expectedMoveDps(foe, ally, zoneLevel, weatherKey, isNight, null, cfg.elite);
-      const bossDpsBurstRaw = expectedMoveDps(foe, ally, zoneLevel, weatherKey, isNight, boss.burst || null, cfg.elite);
+      const allyDps = expectedMoveDps(ally, foe, zoneLevel, weatherKey, isNight, null, cfg.elite, weatherDamage);
+      const bossDpsDirect = expectedMoveDps(foe, ally, zoneLevel, weatherKey, isNight, null, cfg.elite, weatherDamage);
+      const bossDpsBurstRaw = expectedMoveDps(foe, ally, zoneLevel, weatherKey, isNight, boss.burst || null, cfg.elite, weatherDamage);
       const bossDpsBurst = bossDpsBurstRaw > 0 ? bossDpsBurstRaw : bossDpsDirect;
       // 精确估算 Boss 反击招式伤害（优先 boss.counter，否则中位本系有效招，避免把克制补盲招错当反击）
       let counterKey = boss.counter || null;
@@ -1487,7 +1513,7 @@
           counterKey = stabCands[(stabCands.length - 1) >> 1].key;
         }
       }
-      const bossDpsCounterRaw = counterKey ? expectedMoveDps(foe, ally, zoneLevel, weatherKey, isNight, counterKey, cfg.elite) : 0;
+      const bossDpsCounterRaw = counterKey ? expectedMoveDps(foe, ally, zoneLevel, weatherKey, isNight, counterKey, cfg.elite, weatherDamage) : 0;
       const bossDpsCounter = bossDpsCounterRaw > 0 ? bossDpsCounterRaw : bossDpsDirect;
       const bossThreat = (bossDpsDirect / C.TEAM_SIZE + C.LEGEND_ZONE.COUNTER * bossDpsCounter + (C.TEAM_SIZE / C.LEGEND_ZONE.RAGE) * C.LEGEND_ZONE.BURST * bossDpsBurst) * cfg.enemyPower;
       const survivalTurns = allyHp / Math.max(1, bossThreat);
@@ -1515,7 +1541,7 @@
       const aSt = statsOf(ally, zoneLevel, cfg.elite), dSt = statsOf(foe, zoneLevel, 0);
       for (const d of compiled.dmg) {
         if (d.lv > ally.level) continue;
-        const sc = d.power * (d.isPhys ? aSt.atk / dSt.def : aSt.spa / dSt.spd) * d.accRate * d.stab * weatherMult(weatherKey, isNight, d.type) * typeEff(d.type, DEX[foe.id].types);
+        const sc = d.power * (d.isPhys ? aSt.atk / dSt.def : aSt.spa / dSt.spd) * d.accRate * d.stab * weatherMult(weatherKey, isNight, d.type, weatherDamage) * typeEff(d.type, DEX[foe.id].types);
         if (sc > bestSc) { bestSc = sc; bestKey = d.key; }
       }
       const secRow = bestKey ? ST.moves[bestKey] : null;
@@ -1554,6 +1580,10 @@
       const bst = sp.hp + sp.atk + sp.def + sp.spa + sp.spd + sp.spe;
       const monRank = rankOf(mon);
       const effRank = effectiveRank(ally, cfg.elite);
+      // 速刷爆发评分：扣除未禁变化技导致的 35% 空转惩罚，奖励先手快于 Boss，同时保留最低承伤门槛
+      const effBurstDps = allyDps * (stMv ? (1 - ST.moveChance) : 1);
+      const speedEdge = aSt.spe > dSt.spe ? 1.08 : (aSt.spe === dSt.spe ? 1.03 : 1.0);
+      const burstScore = effBurstDps * speedEdge * Math.min(1, effSurvival / 2.2);
 
       return {
         mon,
@@ -1562,6 +1592,8 @@
         bst,
         rank: monRank,
         effRank,
+        monSpe: aSt.spe,
+        foeSpe: dSt.spe,
         bestMoveKey: bestKey,
         statusMoveKey: stMv?.key || null,
         directTotal,
@@ -1571,6 +1603,8 @@
         paraProb,
         survivalTurns: effSurvival,
         allyDps,
+        effBurstDps,
+        burstScore,
         totalScore: directTotal + dotTotal * 0.85 + lockBonus + paraBonus,
       };
     }
@@ -1580,6 +1614,7 @@
     function buildSearchPlan(poolMons, boss, options = {}) {
       const eliteTier = options.eliteTier || 0;
       const elite = eliteTier > 0;
+      const speedPriority = !!options.speedPriority;
       const isNight = options.isNight ?? (boss.when === 'night' || !!boss.moon);
       const weather = options.weather !== undefined ? options.weather : boss.weather;
       const maxLegends = elite ? C.ELITE.LEGENDS : C.TEAM_SIZE;
@@ -1596,15 +1631,18 @@
       for (const s of scoredAll) {
         const k = candKey(s.mon);
         const prev = bestByKey.get(k);
-        if (!prev || s.totalScore > prev.totalScore) {
+        const better = speedPriority
+          ? (!prev || s.burstScore > prev.burstScore || (s.burstScore === prev.burstScore && s.totalScore > prev.totalScore))
+          : (!prev || s.totalScore > prev.totalScore);
+        if (better) {
           if (prev && elite) {
             const curAlt = altByKey.get(k);
-            if (!curAlt || prev.survivalTurns > curAlt.survivalTurns) altByKey.set(k, prev);
+            if (!curAlt || prev.survivalTurns > curAlt.survivalTurns || prev.totalScore > curAlt.totalScore) altByKey.set(k, prev);
           }
           bestByKey.set(k, s);
         } else if (elite) {
           const curAlt = altByKey.get(k);
-          if (!curAlt || s.survivalTurns > curAlt.survivalTurns || s.dotTotal > curAlt.dotTotal) {
+          if (!curAlt || s.survivalTurns > curAlt.survivalTurns || s.dotTotal > curAlt.dotTotal || (speedPriority && s.totalScore > curAlt.totalScore)) {
             altByKey.set(k, s);
           }
         }
@@ -1617,7 +1655,8 @@
           if (!best || alt.mon.uid === best.mon.uid) continue;
           const meaningfulDiff =
             (alt.survivalTurns >= best.survivalTurns * 1.15 && alt.totalScore >= best.totalScore * 0.72) ||
-            (alt.dotTotal > best.dotTotal * 1.15 && alt.totalScore >= best.totalScore * 0.65);
+            (alt.dotTotal > best.dotTotal * 1.15 && alt.totalScore >= best.totalScore * 0.65) ||
+            (speedPriority && alt.totalScore >= best.totalScore * 1.1);
           if (meaningfulDiff) dedupedList.push(alt);
         }
       }
@@ -1637,6 +1676,10 @@
       const legMegas = megas.filter((x) => x.isLegend);
       const byDirectNonLeg = [...nonLegends].sort((a, b) => b.directTotal - a.directTotal);
       const byDpsNonLeg = [...nonLegends].filter((x) => x.survivalTurns >= 3.0).sort((a, b) => b.allyDps - a.allyDps);
+      const byBurstNonLeg = [...nonLegends].filter((x) => x.survivalTurns >= 1.6).sort((a, b) => b.burstScore - a.burstScore);
+      const byRawDpsNonLeg = [...nonLegends].filter((x) => x.survivalTurns >= 1.6).sort((a, b) => b.allyDps - a.allyDps);
+      const byBurstLeg = [...legends].filter((x) => x.survivalTurns >= 1.6).sort((a, b) => b.burstScore - a.burstScore);
+      const byBurstMega = [...megas].filter((x) => x.survivalTurns >= 1.6).sort((a, b) => b.burstScore - a.burstScore);
       const byDotNonLeg = [...nonLegends].filter((x) => x.dotTotal > 0).sort((a, b) => b.dotTotal - a.dotTotal);
       const byLockNonLeg = [...nonLegends].filter((x) => x.lockBonus > 0).sort((a, b) => b.lockBonus - a.lockBonus);
       const byParaNonLeg = [...nonLegends].filter((x) => x.paraBonus > 0).sort((a, b) => b.paraBonus - a.paraBonus);
@@ -1649,6 +1692,12 @@
         .sort((a, b) => b.directTotal - a.directTotal);
       const byDirectLeg = [...legends].sort((a, b) => b.directTotal - a.directTotal);
 
+      if (speedPriority) {
+        addTop(byBurstNonLeg, 16);
+        addTop(byRawDpsNonLeg, 10);
+        addTop(byBurstLeg, elite ? 10 : 14);
+        addTop(byBurstMega, 8);
+      }
       addTop(nonLegends, 16);
       addTop(byDirectNonLeg, 10);
       addTop(byDpsNonLeg, 6);
@@ -1662,11 +1711,19 @@
       addTop(legends, elite ? 12 : 16);
       addTop(byDirectLeg, 5);
 
-      const candidates = [...candSet.values()].sort((a, b) => b.totalScore - a.totalScore);
+      const candidates = [...candSet.values()].sort((a, b) =>
+        speedPriority ? (b.burstScore - a.burstScore) : (b.totalScore - a.totalScore)
+      );
       const scoreMap = new Map(candidates.map((c) => [c.mon.uid, c]));
 
-      // 多维均衡换人池（28 只，优先保留神兽/Mega/异常手，避免被前面同质直伤挤出截断线）
+      // 多维均衡换人池（28 只，速刷模式下优先保留高爆发输出手与神兽/Mega，再补常规强攻/异常）
       const swapSet = new Map();
+      if (speedPriority) {
+        addTop(byBurstLeg, elite ? 5 : 7, swapSet);
+        addTop(byBurstMega, 5, swapSet);
+        addTop(byBurstNonLeg, 12, swapSet);
+        addTop(byRawDpsNonLeg, 6, swapSet);
+      }
       addTop(legends, elite ? 5 : 7, swapSet);
       addTop(byDirectLeg, 2, swapSet);
       addTop(megas, 4, swapSet);
@@ -1679,7 +1736,7 @@
       addTop(byTankNonLeg, 3, swapSet);
       addTop(byHighBstNonLeg, 3, swapSet);
       addTop(byHighRankNonLeg, 3, swapSet);
-      const swapPool = [...swapSet.values()].slice(0, 28);
+      const swapPool = [...swapSet.values()].slice(0, speedPriority ? 32 : 28);
 
       function canAdd(team, item) {
         if (team.length >= teamSize) return false;
@@ -1734,6 +1791,24 @@
       };
 
       // 基础流派种子
+      if (speedPriority) {
+        // 速刷爆发流种子：纯高 DPS、先手爆发、短回合承伤、低气场闪光爆发（普通神兽）
+        pushSeed(greedyBuild([], (a) => a.reduce((acc, x) => acc + x.burstScore, 0)));
+        pushSeed(greedyBuild([], (a) => a.reduce((acc, x) => acc + x.allyDps * Math.min(1, x.survivalTurns / 2.0), 0)));
+        pushSeed(greedyBuild([], (a) => a.reduce((acc, x) => acc + x.effBurstDps * Math.min(x.survivalTurns, 5), 0)));
+        if (!elite) {
+          pushSeed(greedyBuild([], (a) => a.reduce((acc, x) => acc + x.burstScore * (x.mon.shiny ? 1.28 : 1), 0)));
+        }
+        const topBurstLeg = byBurstLeg[0];
+        const topBurstNonLegMega = byBurstMega.find((x) => !x.isLegend);
+        if (topBurstLeg) pushSeed(greedyBuild([topBurstLeg], (a) => a.reduce((acc, x) => acc + x.burstScore, 0)));
+        if (topBurstLeg && topBurstNonLegMega && canAdd([topBurstLeg], topBurstNonLegMega)) {
+          pushSeed(greedyBuild([topBurstLeg, topBurstNonLegMega], (a) => a.reduce((acc, x) => acc + x.burstScore, 0)));
+        }
+        for (const mg of byBurstMega.slice(0, 2)) {
+          pushSeed(greedyBuild([mg], (a) => a.reduce((acc, x) => acc + x.burstScore, 0)));
+        }
+      }
       pushSeed(greedyBuild([], (a) => teamEval(a, 1.0, 1.0, 1.0)));
       pushSeed(greedyBuild([], (a) => teamEval(a, 0.15, 0.2, 0.15))); // 纯直伤/高面板流
       pushSeed(greedyBuild([], (a) => teamEval(a, 0.65, 0.55, 0.55))); // 均衡 1 异常 + 5 强攻
@@ -1746,7 +1821,7 @@
       // 强制锚定前 5 只最强神兽（兼顾综合与直伤）
       const seedLegs = [];
       const legSeen = new Set();
-      for (const l of [...legends.slice(0, 4), ...byDirectLeg.slice(0, 3)]) {
+      for (const l of [...(speedPriority ? byBurstLeg.slice(0, 3) : []), ...legends.slice(0, 4), ...byDirectLeg.slice(0, 3)]) {
         const k = candKey(l.mon);
         if (!legSeen.has(k)) { legSeen.add(k); seedLegs.push(l); }
         if (seedLegs.length >= 5) break;
@@ -1773,10 +1848,11 @@
       }
 
       return {
-        eliteTier, elite, isNight, weather,
+        eliteTier, elite, speedPriority, isNight, weather,
         candidates, swapPool, scoreMap, seedTeams, canAdd, teamSig,
         legends: seedLegs, megas: megas.slice(0, 6), nonLegMegas: nonLegMegas.slice(0, 4), legMegas: legMegas.slice(0, 4),
         topSpecialists: [...new Map([
+          ...(speedPriority ? byBurstNonLeg.slice(0, 3) : []),
           ...byDirectNonLeg.slice(0, 2),
           ...byDotNonLeg.slice(0, 2),
           ...byLockNonLeg.slice(0, 2),
@@ -1889,7 +1965,25 @@
       return (rankSum / n) * 0.5 + (bstSum / n) * 0.004;
     }
 
-    function calcTeamObjective(res, teamArr, eliteTier = 0) {
+    function calcTeamObjective(res, teamArr, eliteTier = 0, speedPriority = false) {
+      if (speedPriority) {
+        const SAFE_WR = 0.95;
+        const winAct = res.avgWinActions || (res.avgWinTurns * 7);
+        if (res.winRate >= SAFE_WR) {
+          // 稳赢档（≥95% 胜率）：以实机动画总动作数 + 胜局回合数为核心压缩耗时，同时适度奖励满胜率
+          return 100000
+            + (res.winRate - SAFE_WR) * 6000
+            - winAct * 20
+            - res.avgWinTurns * 60
+            + res.avgSurvivors * 4
+            + teamPowerTieBreaker(teamArr, eliteTier);
+        }
+        // 未达 95% 稳赢时仍以冲高胜率为主，同时轻度偏好更快出伤，避免推荐低胜率自杀队
+        return res.winRate * 10000
+          + (res.winRate > 0 ? res.avgSurvivors * 4 - res.avgWinTurns * 12 - winAct * 2.5 : 0)
+          - (1 - res.winRate) * res.avgLossBossHpPct * 600
+          + teamPowerTieBreaker(teamArr, eliteTier);
+      }
       // 严格以胜率为第一目标；满胜率同分时优先更快击杀（少回合）+ 高存活，再用等效 Rank/种族值做极轻微破平
       return res.winRate * 10000
         + (res.winRate > 0 ? res.avgSurvivors * 15 - res.avgWinTurns * 2.5 : 0)
@@ -1897,10 +1991,11 @@
         + teamPowerTieBreaker(teamArr, eliteTier);
     }
 
-    // 自动检测队伍中是否存在「禁用某干扰变化技后胜率明显上升」的优化机会（同种子 CRN 对照）
+    // 自动检测队伍中是否存在「禁用某干扰变化技后胜率明显上升（或速刷模式下明显提速）」的优化机会（同种子 CRN 对照）
     function suggestTeamMoveBans(teamMons, boss, baseStats, options = {}) {
       if (!teamMons?.length || !boss) return [];
       const eliteTier = options.eliteTier || 0;
+      const speedPriority = !!options.speedPriority;
       const isNight = options.isNight ?? (boss.when === 'night' || !!boss.moon);
       const weather = options.weather !== undefined ? options.weather : boss.weather;
       const runs = options.runs || 160;
@@ -1925,7 +2020,11 @@
         const altRes = simulateTeam(altTeam, boss, { eliteTier, isNight, weather, runs, seed, meter: false });
         const dWr = altRes.winRate - baseRes.winRate;
         const dLossHp = baseRes.avgLossBossHpPct - altRes.avgLossBossHpPct;
-        if (dWr >= 0.02 || (baseRes.winRate < 0.99 && dWr >= -0.005 && dLossHp >= 0.03)) {
+        const dTurns = (baseRes.avgWinTurns || 0) - (altRes.avgWinTurns || 0);
+        const dActions = (baseRes.avgWinActions || 0) - (altRes.avgWinActions || 0);
+        const wrImproved = dWr >= 0.02 || (baseRes.winRate < 0.99 && dWr >= -0.005 && dLossHp >= 0.03);
+        const speedImproved = speedPriority && altRes.winRate >= Math.max(0.95, baseRes.winRate - 0.01) && (dTurns >= 0.25 || dActions >= 2.0);
+        if (wrImproved || speedImproved) {
           tips.push({
             uid: m.uid,
             id: m.id,
@@ -1936,10 +2035,17 @@
             deltaWr: dWr,
             deltaLossHp: dLossHp,
             afterWr: altRes.winRate,
+            deltaTurns: dTurns,
+            deltaActions: dActions,
+            afterTurns: altRes.avgWinTurns,
+            speedGain: speedImproved && !wrImproved,
           });
         }
       }
-      tips.sort((a, b) => (b.deltaWr - a.deltaWr) || (b.deltaLossHp - a.deltaLossHp));
+      tips.sort((a, b) => speedPriority
+        ? ((b.deltaTurns - a.deltaTurns) || (b.deltaActions - a.deltaActions) || (b.deltaWr - a.deltaWr))
+        : ((b.deltaWr - a.deltaWr) || (b.deltaLossHp - a.deltaLossHp))
+      );
       return tips;
     }
 
@@ -1964,7 +2070,7 @@
           seed,
           meter: false,
         });
-        const entry = { team: teamArr, stats: res, obj: calcTeamObjective(res, teamArr), sig };
+        const entry = { team: teamArr, stats: res, obj: calcTeamObjective(res, teamArr, plan.eliteTier, plan.speedPriority), sig };
         evaluated.set(key, entry);
         return entry;
       }
@@ -2008,8 +2114,9 @@
         .map((e) => evalTeam(e.team, midRuns, 303701))
         .sort((a, b) => b.obj - a.obj);
 
-      // 攻坚二阶段：仅对有希望突破但未满稳过的边缘高难首领（0<胜率<96% 或 Boss 剩血≤45%）执行新种子精修 + 弱 2 槽双换
-      if (midTop.length && midTop[0].stats.winRate < 0.96 && (midTop[0].stats.winRate > 0 || midTop[0].stats.avgLossBossHpPct <= 0.45)) {
+      // 攻坚二阶段：常规模式下针对边缘高难首领精修；速度优先模式下若已稳过（≥95%）则用新种子做 1 轮速刷精修压缩回合
+      const needSpeedPolish = plan.speedPriority && midTop.length && midTop[0].stats.winRate >= 0.95;
+      if (midTop.length && (needSpeedPolish || (midTop[0].stats.winRate < 0.96 && (midTop[0].stats.winRate > 0 || midTop[0].stats.avgLossBossHpPct <= 0.45)))) {
         let champ = midTop[0];
         const polishRuns = Math.min(60, midRuns);
         const polishSeed = 404903;
@@ -2022,7 +2129,7 @@
             if (next.obj > champ.obj + 1e-6) champ = next;
           }
         }
-        if (champ.stats.winRate < 0.96 && champ.team.length >= 4) {
+        if (!needSpeedPolish && champ.stats.winRate < 0.96 && champ.team.length >= 4) {
           const mRes = simulateTeam(champ.team.map((x) => x.mon), boss, {
             eliteTier: plan.eliteTier, isNight: plan.isNight, weather: plan.weather,
             runs: 30, seed: 505107, meter: true,
@@ -2064,15 +2171,23 @@
         }),
       }));
 
-      finals.sort((a, b) =>
-        (b.stats.winRate - a.stats.winRate) ||
-        (a.stats.avgLossBossHpPct - b.stats.avgLossBossHpPct) ||
-        (calcTeamObjective(b.stats, b.mons, plan.eliteTier) - calcTeamObjective(a.stats, a.mons, plan.eliteTier))
-      );
+      if (plan.speedPriority) {
+        finals.sort((a, b) =>
+          calcTeamObjective(b.stats, b.mons, plan.eliteTier, true) -
+          calcTeamObjective(a.stats, a.mons, plan.eliteTier, true)
+        );
+      } else {
+        finals.sort((a, b) =>
+          (b.stats.winRate - a.stats.winRate) ||
+          (a.stats.avgLossBossHpPct - b.stats.avgLossBossHpPct) ||
+          (calcTeamObjective(b.stats, b.mons, plan.eliteTier, false) - calcTeamObjective(a.stats, a.mons, plan.eliteTier, false))
+        );
+      }
       const topOut = finals.slice(0, topK);
       for (const rec of topOut) {
         rec.banTips = suggestTeamMoveBans(rec.mons, boss, rec.stats, {
           eliteTier: plan.eliteTier,
+          speedPriority: plan.speedPriority,
           isNight: plan.isNight,
           weather: plan.weather,
           runs: Math.min(180, verifyRuns),
@@ -2112,7 +2227,7 @@
           seed,
           meter: false,
         });
-        const entry = { team: teamArr, stats: res, obj: calcTeamObjective(res, teamArr), sig };
+        const entry = { team: teamArr, stats: res, obj: calcTeamObjective(res, teamArr, plan.eliteTier, plan.speedPriority), sig };
         evaluated.set(key, entry);
         return entry;
       }
@@ -2153,7 +2268,9 @@
             }
             doneSlots++;
             const pct = 15 + Math.round((doneSlots / Math.max(1, totalRefineSlots)) * 45);
-            onProgress(Math.min(62, pct), `多流派换人优化 (${sIdx + 1}/${seedsToRefine.length})… 最高胜率 ${(cur.stats.winRate * 100).toFixed(1)}%`);
+            onProgress(Math.min(62, pct), plan.speedPriority
+              ? `速度优先换人优化 (${sIdx + 1}/${seedsToRefine.length})… 当前 ${(cur.stats.winRate * 100).toFixed(1)}% · 均 ${cur.stats.avgWinTurns.toFixed(1)} 回合`
+              : `多流派换人优化 (${sIdx + 1}/${seedsToRefine.length})… 最高胜率 ${(cur.stats.winRate * 100).toFixed(1)}%`);
             await yieldTick();
           }
           if (!improved) break;
@@ -2176,9 +2293,10 @@
       }
       midTop.sort((a, b) => b.obj - a.obj);
 
-      // 攻坚二阶段：仅对有希望突破但未满稳过的边缘高难首领执行新种子精修 + 弱 2 槽双换
-      if (midTop.length && midTop[0].stats.winRate < 0.96 && (midTop[0].stats.winRate > 0 || midTop[0].stats.avgLossBossHpPct <= 0.45) && !isCancelled()) {
-        onProgress(74, '针对高难首领执行新种子精修 + 弱槽双人协同搜索…');
+      // 攻坚二阶段：常规模式下针对边缘高难首领精修；速度优先模式下若已稳过（≥95%）则做 1 轮速刷精修进一步压缩回合
+      const needSpeedPolish = plan.speedPriority && midTop.length && midTop[0].stats.winRate >= 0.95;
+      if (midTop.length && (needSpeedPolish || (midTop[0].stats.winRate < 0.96 && (midTop[0].stats.winRate > 0 || midTop[0].stats.avgLossBossHpPct <= 0.45))) && !isCancelled()) {
+        onProgress(74, needSpeedPolish ? '速度优先：新种子精修进一步压缩回合与动作数…' : '针对高难首领执行新种子精修 + 弱槽双人协同搜索…');
         await yieldTick();
         let champ = midTop[0];
         const polishRuns = Math.min(60, midRuns);
@@ -2194,7 +2312,7 @@
           }
           await yieldTick();
         }
-        if (champ.stats.winRate < 0.96 && champ.team.length >= 4 && !isCancelled()) {
+        if (!needSpeedPolish && champ.stats.winRate < 0.96 && champ.team.length >= 4 && !isCancelled()) {
           const mRes = simulateTeam(champ.team.map((x) => x.mon), boss, {
             eliteTier: plan.eliteTier, isNight: plan.isNight, weather: plan.weather,
             runs: 30, seed: 505107, meter: true,
@@ -2245,26 +2363,34 @@
         });
       }
 
-      finals.sort((a, b) =>
-        (b.stats.winRate - a.stats.winRate) ||
-        (a.stats.avgLossBossHpPct - b.stats.avgLossBossHpPct) ||
-        (calcTeamObjective(b.stats, b.mons, plan.eliteTier) - calcTeamObjective(a.stats, a.mons, plan.eliteTier))
-      );
+      if (plan.speedPriority) {
+        finals.sort((a, b) =>
+          calcTeamObjective(b.stats, b.mons, plan.eliteTier, true) -
+          calcTeamObjective(a.stats, a.mons, plan.eliteTier, true)
+        );
+      } else {
+        finals.sort((a, b) =>
+          (b.stats.winRate - a.stats.winRate) ||
+          (a.stats.avgLossBossHpPct - b.stats.avgLossBossHpPct) ||
+          (calcTeamObjective(b.stats, b.mons, plan.eliteTier, false) - calcTeamObjective(a.stats, a.mons, plan.eliteTier, false))
+        );
+      }
       const topOut = finals.slice(0, topK);
       if (!isCancelled()) {
-        onProgress(98, '检查是否存在可禁用的干扰变化技…');
+        onProgress(98, plan.speedPriority ? '检查禁用拖慢节奏的变化技可提速空间…' : '检查是否存在可禁用的干扰变化技…');
         await yieldTick();
         for (const rec of topOut) {
           if (isCancelled()) break;
           rec.banTips = suggestTeamMoveBans(rec.mons, boss, rec.stats, {
             eliteTier: plan.eliteTier,
+            speedPriority: plan.speedPriority,
             isNight: plan.isNight,
             weather: plan.weather,
             runs: Math.min(160, verifyRuns),
           });
         }
       }
-      onProgress(100, '自动配队搜索完成');
+      onProgress(100, plan.speedPriority ? '速刷阵容搜索完成' : '自动配队搜索完成');
       return topOut;
     }
 
@@ -3074,16 +3200,24 @@
       return { eliteTier, isNight, autoSwitch, candidates, swapPool, scoreMap, seedTeams, canAdd, teamSig };
     }
 
-    function calcLeagueObjective(res, teamArr) {
+    function calcLeagueObjective(res, teamArr, speedPriority = false) {
       const sumMemWr = res.members.reduce((a, m) => a + m.winRate, 0) / Math.max(1, res.members.length);
       const minMemWr = Math.min(...res.members.map((m) => m.winRate));
-      return res.winRate * 10000 + minMemWr * 800 + sumMemWr * 200 + res.avgSurvivors * 15 - res.avgTurns * 1.2 + teamPowerTieBreaker(teamArr);
+      if (speedPriority && res.winRate >= 0.95) {
+        return 100000
+          + (res.winRate - 0.95) * 4000
+          - (res.avgWinTurns || res.avgTurns) * 40
+          + res.avgSurvivors * 2
+          + teamPowerTieBreaker(teamArr);
+      }
+      return res.winRate * 10000 + minMemWr * 800 + sumMemWr * 200 + res.avgSurvivors * 15 - res.avgTurns * (speedPriority ? 4.0 : 1.2) + teamPowerTieBreaker(teamArr);
     }
 
     async function findBestLeagueTeamsAsync(poolMons, league, options = {}) {
       const yieldTick = () => new Promise((r) => setTimeout(r, 0));
       const onProgress = options.onProgress || (() => {});
       const isCancelled = options.isCancelled || (() => false);
+      const speedPriority = !!options.speedPriority;
 
       onProgress(5, '正在分析盒子对联盟全体天王的对位覆盖…');
       await yieldTick();
@@ -3110,7 +3244,7 @@
           seed,
           meter: false,
         });
-        const entry = { team: teamArr, stats: res, obj: calcLeagueObjective(res, teamArr), sig };
+        const entry = { team: teamArr, stats: res, obj: calcLeagueObjective(res, teamArr, speedPriority), sig };
         evaluated.set(key, entry);
         return entry;
       }
@@ -3183,11 +3317,17 @@
         });
       }
 
-      finals.sort((a, b) =>
-        (b.stats.winRate - a.stats.winRate) ||
-        (calcLeagueObjective(b.stats, b.mons) - calcLeagueObjective(a.stats, a.mons))
-      );
-      onProgress(100, '精英联盟自动配队完成');
+      if (speedPriority) {
+        finals.sort((a, b) =>
+          calcLeagueObjective(b.stats, b.mons, true) - calcLeagueObjective(a.stats, a.mons, true)
+        );
+      } else {
+        finals.sort((a, b) =>
+          (b.stats.winRate - a.stats.winRate) ||
+          (calcLeagueObjective(b.stats, b.mons, false) - calcLeagueObjective(a.stats, a.mons, false))
+        );
+      }
+      onProgress(100, speedPriority ? '精英联盟速刷配队完成' : '精英联盟自动配队完成');
       return finals.slice(0, topK);
     }
 
