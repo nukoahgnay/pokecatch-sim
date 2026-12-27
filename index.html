@@ -1332,6 +1332,57 @@ body.plugin-mode .brand h1 {
   border-color: var(--primary);
   color: #fff;
 }
+.ug-open-bays {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: #7dd3fc;
+}
+.ug-bay-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  background: rgba(56, 189, 248, 0.14);
+  color: #bae6fd;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ug-bay-pill:hover { filter: brightness(1.18); }
+.ug-bay-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+}
+.ug-bay-chip {
+  padding: 3px 9px;
+  border-radius: 8px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+}
+.ug-bay-chip.is-play {
+  cursor: pointer;
+  border-color: rgba(52, 211, 153, 0.55);
+  background: rgba(52, 211, 153, 0.14);
+  color: #a7f3d0;
+  font-weight: 600;
+}
+.ug-bay-chip.is-play:hover { filter: brightness(1.15); }
+.ug-bay-chip.is-park {
+  border-color: rgba(248, 113, 113, 0.42);
+  background: rgba(248, 113, 113, 0.1);
+  color: #fecaca;
+}
+.ug-bay-chip.is-busy {
+  border-color: rgba(148, 163, 184, 0.35);
+  color: var(--muted);
+}
 
   </style>
 </head>
@@ -7700,6 +7751,7 @@ window.PC_GAME_DATA = {"meta":{"build":"4683d5b759","syncedAt":"2026-12-27T20:26
       const isMultiTerrain = themeKey === 'all';
       const evalRuns = options.runs || 6;
       const activeThemes = Array.isArray(options.activeThemes) ? options.activeThemes : [];
+      const openWaitingThemes = Array.isArray(options.openWaitingThemes) ? options.openWaitingThemes : activeThemes;
       const onProgress = options.onProgress || (() => {});
       const isCancelled = options.isCancelled || (() => false);
 
@@ -7721,6 +7773,7 @@ window.PC_GAME_DATA = {"meta":{"build":"4683d5b759","syncedAt":"2026-12-27T20:26
           maxStartFloor,
           isMultiTerrain,
           activeThemes,
+          openWaitingThemes,
           allowBorrow,
           excludeMegaLegends,
           reserveRecordTeam,
@@ -8110,7 +8163,7 @@ window.PC_GAME_DATA = {"meta":{"build":"4683d5b759","syncedAt":"2026-12-27T20:26
     async function recommendUndergroundUpgradedAsync(poolMons, themeKey, opts) {
       const yieldTick = () => new Promise((r) => setTimeout(r, 0));
       const {
-        numTeams, startMode, maxStartFloor, isMultiTerrain, activeThemes,
+        numTeams, startMode, maxStartFloor, isMultiTerrain, activeThemes, openWaitingThemes = activeThemes,
         allowBorrow, excludeMegaLegends, reserveRecordTeam, parkMode, customParked,
         planMode, precision, remainingRuns, recordAlreadyUsed, onProgress, isCancelled,
       } = opts;
@@ -8286,6 +8339,7 @@ window.PC_GAME_DATA = {"meta":{"build":"4683d5b759","syncedAt":"2026-12-27T20:26
           themeTypes: thObj.types || [],
           wave: meta.wave || 1,
           isActiveBay: !!meta.isActiveBay,
+          isOpenBay: !!meta.isOpenBay,
           label: meta.label || '',
         };
       };
@@ -8347,7 +8401,15 @@ window.PC_GAME_DATA = {"meta":{"build":"4683d5b759","syncedAt":"2026-12-27T20:26
 
       // Step B: 实时动态派队模式（针对当前选定单图输出 Top 3 方案）
       if (planMode === 'dynamic') {
-        const tk = themeKey === 'all' ? (activeThemes[0] && themeByKey[activeThemes[0]] ? activeThemes[0] : (recordInfo?.themeKey || 'lush')) : themeKey;
+        const dynParkSet = parkMode === 'custom' ? customParkSet : new Set(['ancient', 'dark', 'ossuary']);
+        const firstPlayableOpen = (openWaitingThemes || []).find((k) => themeByKey[k] && !dynParkSet.has(k));
+        const tk = themeKey === 'all'
+          ? (firstPlayableOpen
+            || (openWaitingThemes || []).find((k) => themeByKey[k])
+            || (activeThemes || []).find((k) => themeByKey[k])
+            || recordInfo?.themeKey
+            || 'lush')
+          : themeKey;
         const thObj = themeByKey[tk] || allThemes[0];
         const isRecTheme = !!(recordInfo && recordInfo.themeKey === tk);
         const holdRec = !!(reserveRecordTeam && recordInfo && !recordAlreadyUsed && remainingRuns > 1 && !isRecTheme);
@@ -8379,6 +8441,7 @@ window.PC_GAME_DATA = {"meta":{"build":"4683d5b759","syncedAt":"2026-12-27T20:26
             teams.push(makeTeamRecord(recordInfo.mons, tk, recordInfo.stats, {
               isRecordTeam: true,
               isActiveBay: activeThemes.includes(tk),
+              isOpenBay: openWaitingThemes.includes(tk),
               label: '方案 1 · 冲高纪录队',
             }));
           }
@@ -8405,6 +8468,7 @@ window.PC_GAME_DATA = {"meta":{"build":"4683d5b759","syncedAt":"2026-12-27T20:26
           pickedSigs.add(sig);
           teams.push(makeTeamRecord(v.mons, tk, v.stats, {
             isActiveBay: activeThemes.includes(tk),
+            isOpenBay: openWaitingThemes.includes(tk),
             altBorrows: v.altBorrows,
             label: `方案 ${teams.length + 1}`,
           }));
@@ -8539,11 +8603,15 @@ window.PC_GAME_DATA = {"meta":{"build":"4683d5b759","syncedAt":"2026-12-27T20:26
 
       if (isMultiTerrain) {
         const activeAllKeys = recordInfo ? [recordInfo.themeKey, ...activeNonRecKeys] : [...activeNonRecKeys];
-        // Wave 1: 冲高队 + 活跃非冲高 A 队联合互斥最优
-        const wave1Need = Math.min(activeNonRecKeys.length, Math.max(0, numTeams - (recordInfo ? 1 : 0)));
-        if (recordInfo) {
+        const openPlayableSet = new Set((openWaitingThemes || []).filter((k) => !parkedThemeKeys.includes(k)));
+        // Wave 1: 冲高队 + 活跃非冲高 A 队联合互斥最优（若仅剩 1 次且 remainingRuns<=1，则允许释放冲高宠）
+        const recReleasedForLast = !!(numTeams === 1 && remainingRuns <= 1 && recordInfo && !openPlayableSet.has(recordInfo.themeKey));
+        const holdRecGlobal = !!(recordInfo && !recReleasedForLast);
+        const recEntry = holdRecGlobal
+          ? { tk: recordInfo.themeKey, wave: 1, mons: recordInfo.mons, ownUids: [...recOwnedUids], isRecordTeam: true, preStats: recordInfo.stats }
+          : null;
+        if (recEntry) {
           for (const u of recOwnedUids) usedOwned.add(u);
-          finalTeams.push({ tk: recordInfo.themeKey, wave: 1, mons: recordInfo.mons, isRecordTeam: true, preStats: recordInfo.stats });
         }
         // 多起点求解若偶发无解，则逐槽贪心补齐，保证绝不丢队
         const fillMissingGreedy = (themeList, poolsMap, baseUsedSet) => {
@@ -8581,11 +8649,33 @@ window.PC_GAME_DATA = {"meta":{"build":"4683d5b759","syncedAt":"2026-12-27T20:26
         const aEntries = assignA
           .map((c, idx) => (c ? { tk: activeNonRecKeys[idx], wave: 1, mons: c.mons, ownUids: c.ownUids, estAvg: c.avg } : null))
           .filter(Boolean)
-          .sort((a, b) => b.estAvg - a.estAvg);
+          .sort((a, b) => (openPlayableSet.has(b.tk) ? 1 : 0) - (openPlayableSet.has(a.tk) ? 1 : 0) || (b.estAvg - a.estAvg));
 
-        for (let i = 0; i < Math.min(wave1Need, aEntries.length); i++) {
-          for (const u of aEntries[i].ownUids) usedOwned.add(u);
-          finalTeams.push(aEntries[i]);
+        const openEntries = aEntries.filter((e) => openPlayableSet.has(e.tk));
+        const otherEntries = aEntries.filter((e) => !openPlayableSet.has(e.tk));
+
+        // 排班顺序：
+        // - 当 numTeams < 活跃主题总数（如“仅排今日剩余 3 队”）：优先展示当前槽位可直接打的地形，再排冲高队与其余地形；
+        // - 当 numTeams >= 活跃主题总数（如 9/10/18 队全量排班）：冲高队置顶 #1，紧接着当前槽位可直接打的地形，再排其余与 B 队。
+        const orderedWave1 = [];
+        if (numTeams < activeAllKeys.length) {
+          if (recEntry && openPlayableSet.has(recEntry.tk)) {
+            orderedWave1.push(recEntry, ...openEntries, ...otherEntries);
+          } else if (recEntry) {
+            orderedWave1.push(...openEntries, recEntry, ...otherEntries);
+          } else {
+            orderedWave1.push(...openEntries, ...otherEntries);
+          }
+        } else {
+          if (recEntry) orderedWave1.push(recEntry);
+          orderedWave1.push(...openEntries, ...otherEntries);
+        }
+
+        const pickedWave1 = orderedWave1.slice(0, Math.min(numTeams, orderedWave1.length));
+        usedOwned.clear();
+        for (const entry of pickedWave1) {
+          for (const u of entry.ownUids) usedOwned.add(u);
+          finalTeams.push(entry);
         }
 
         // Wave 2: 若 numTeams > Wave 1（例如 10 队或 18 队完整 9A+9B），在剩余未占用精灵池中做互斥联合优化
@@ -8662,6 +8752,7 @@ window.PC_GAME_DATA = {"meta":{"build":"4683d5b759","syncedAt":"2026-12-27T20:26
             isRecordTeam: true,
             wave: ft.wave,
             isActiveBay: activeThemes.includes(ft.tk),
+            isOpenBay: openWaitingThemes.includes(ft.tk),
             altBorrows: aud.altBorrows,
           }));
           if (recordInfo) {
@@ -8673,6 +8764,7 @@ window.PC_GAME_DATA = {"meta":{"build":"4683d5b759","syncedAt":"2026-12-27T20:26
           teams.push(makeTeamRecord(aud.bestMons, ft.tk, stats, {
             wave: ft.wave,
             isActiveBay: activeThemes.includes(ft.tk),
+            isOpenBay: openWaitingThemes.includes(ft.tk),
             altBorrows: aud.altBorrows,
           }));
         }
@@ -8715,6 +8807,7 @@ window.PC_GAME_DATA = {"meta":{"build":"4683d5b759","syncedAt":"2026-12-27T20:26
         recordInfo,
         parkedThemes: parkedThemeKeys,
         parkedBackups,
+        openWaitingThemes,
         allowBorrow,
         excludeMegaLegends,
       };
@@ -14256,13 +14349,24 @@ window.PC_GAME_DATA = {"meta":{"build":"4683d5b759","syncedAt":"2026-12-27T20:26
         : `<span class="tag ban">未排除（含 ${blockedItems.length} 只今日已用/占用精灵）</span>`;
 
     const openHtml = st.openWaitingThemes.length
-      ? `<span class="tag new-clear">📍 空闲待派：${st.openWaitingThemes.map((k) => `${thIcons[k] || ''}${esc(thMap[k]?.name || k)}`).join(' / ')}</span>`
+      ? `<span class="ug-open-bays">📍 空闲待派：${st.openWaitingThemes.map((k) => `<button type="button" class="ug-bay-pill" data-bay-dyn="${k}" title="点击立即按当前剩余盒子动态推荐此地形">${thIcons[k] || ''}${esc(thMap[k]?.name || k)}</button>`).join('')}</span>`
       : '';
     const flightHtml = st.inFlightThemes.length
       ? `<span class="tag">⛏️ 探索中：${st.inFlightThemes.map((k) => `${thIcons[k] || ''}${esc(thMap[k]?.name || k)}`).join(' / ')}</span>`
       : '';
 
     textEl.innerHTML = `${dateHtml} ${exclDesc} ${openHtml} ${flightHtml}`;
+    textEl.querySelectorAll('[data-bay-dyn]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.bayDyn;
+        state.farmUgTeams = 'dynamic';
+        state.farmUgTheme = k;
+        if ($('#farm-ug-teams')) $('#farm-ug-teams').value = 'dynamic';
+        if ($('#farm-ug-theme')) $('#farm-ug-theme').value = k;
+        renderUndergroundStatusBar();
+        runFarmRecommend();
+      });
+    });
 
     if (remainBtn) {
       remainBtn.hidden = state.autoPoolMode !== 'box';
@@ -15375,8 +15479,10 @@ window.PC_GAME_DATA = {"meta":{"build":"4683d5b759","syncedAt":"2026-12-27T20:26
         const activeThemes = ugStatus.activeThemes;
         const ugRaw = state.save?.raw?.under || {};
         const recordAlreadyUsed = !!(ugRaw.log && ugStatus.isToday && ugStatus.usedTodaySet.size > 0 && state.farmUgReserveRecord && false);
+        const defaultParkSet = new Set(state.farmUgParkMode === 'custom' ? (state.farmUgParkedThemes || []) : ['ancient', 'dark', 'ossuary']);
+        const firstPlayableBay = ugStatus.openWaitingThemes.find((k) => !defaultParkSet.has(k));
         const effTheme = (isDynamicMode && state.farmUgTheme === 'all')
-          ? (ugStatus.openWaitingThemes[0] || ugStatus.activeThemes[0] || 'lush')
+          ? (firstPlayableBay || ugStatus.openWaitingThemes[0] || ugStatus.activeThemes[0] || 'lush')
           : state.farmUgTheme;
         const res = await modes.recommendUndergroundDailyPlanAsync(ugPool, effTheme, {
           numTeams: targetNumTeams,
@@ -15384,6 +15490,7 @@ window.PC_GAME_DATA = {"meta":{"build":"4683d5b759","syncedAt":"2026-12-27T20:26
           maxStartFloor: state.farmUgMaxStart,
           runs: state.farmUgPrecision === 'high' ? 30 : state.farmUgPrecision === 'fast' ? 10 : 14,
           activeThemes,
+          openWaitingThemes: ugStatus.openWaitingThemes,
           allowMegaSwap: state.allowMegaSwap,
           allowBorrow: state.farmUgAllowBorrow,
           excludeMegaLegends: state.farmUgNoMegaLeg,
@@ -15421,16 +15528,37 @@ window.PC_GAME_DATA = {"meta":{"build":"4683d5b759","syncedAt":"2026-12-27T20:26
           core: { label: '💎 中坚产晶队', cls: 'rank' },
           filler: { label: '📦 凑次练级队', cls: '' },
         };
-        const activeParts = [];
-        if (ugStatus.openWaitingThemes.length) {
-          activeParts.push(`空闲待派：<b>${ugStatus.openWaitingThemes.map((k) => `${thIcons[k] || ''}${thMap[k]?.name || k}`).join(' / ')}</b>`);
+        let activeBanner = '';
+        if (ugStatus.hasSave) {
+          const curBayMap = state.save?.raw?.under?.next || {};
+          const busyBayMap = new Map();
+          for (const sl of ugStatus.slots || []) {
+            if (sl && sl.bay != null) busyBayMap.set(Number(sl.bay), sl.theme);
+          }
+          const parkedSet = new Set(
+            (res.parkedThemes && res.parkedThemes.length)
+              ? res.parkedThemes
+              : (state.farmUgParkMode === 'custom' ? (state.farmUgParkedThemes || []) : (state.farmUgParkMode === 'auto' ? ['ancient', 'dark', 'ossuary'] : []))
+          );
+          const bayChips = [];
+          for (let bay = 0; bay < ugStatus.totalBays; bay++) {
+            if (busyBayMap.has(bay)) {
+              const bk = busyBayMap.get(bay);
+              bayChips.push(`<span class="ug-bay-chip is-busy">${bay}号槽 ${thIcons[bk] || ''}${esc(thMap[bk]?.name || bk)} · ⛏️探索中</span>`);
+              continue;
+            }
+            const bk = curBayMap[bay] ?? curBayMap[String(bay)];
+            if (!bk) continue;
+            if (parkedSet.has(bk)) {
+              bayChips.push(`<span class="ug-bay-chip is-park">${bay}号槽 ${thIcons[bk] || ''}${esc(thMap[bk]?.name || bk)} → 🅿️停靠别打</span>`);
+            } else {
+              bayChips.push(`<button type="button" class="ug-bay-chip is-play" data-dyn-th="${bk}" title="点击立即动态推荐此槽位阵容">${bay}号槽 ${thIcons[bk] || ''}${esc(thMap[bk]?.name || bk)} → ▶️可直接打</button>`);
+            }
+          }
+          if (bayChips.length) {
+            activeBanner = `<div class="ug-bay-strip"><span class="muted small">📍 当前存档槽位：</span>${bayChips.join('')}</div>`;
+          }
         }
-        if (ugStatus.inFlightThemes.length) {
-          activeParts.push(`探索中：<b>${ugStatus.inFlightThemes.map((k) => `${thIcons[k] || ''}${thMap[k]?.name || k}`).join(' / ')}</b>`);
-        }
-        const activeBanner = activeParts.length
-          ? `<div style="margin-top:6px;font-size:12px;color:#7bd0ff;">📍 当前存档坑位（${activeParts.join(' · ')}）</div>`
-          : '';
         let parkBanner = '';
         if (res.parkedThemes && res.parkedThemes.length) {
           const curBayMap = state.save?.raw?.under?.next || {};
@@ -15536,7 +15664,7 @@ window.PC_GAME_DATA = {"meta":{"build":"4683d5b759","syncedAt":"2026-12-27T20:26
                     <div class="rec-hd">
                       <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
                         <span class="tag gem-tag">${tIcon} ${waveLabel}${esc(t.themeName)}（${t.themeTypes.map((x) => TYPES[x]?.name || x).join('/')}）</span>
-                        ${t.isActiveBay ? '<span class="tag new-clear">📍 当前已刷出</span>' : ''}
+                        ${t.isOpenBay ? '<span class="tag new-clear">📍 当前槽位可直接打</span>' : t.isActiveBay ? '<span class="tag">⛏️ 探索中</span>' : (res.isMultiTerrain ? '<span class="tag" style="opacity:0.78;">🔄 后续刷出时用</span>' : '')}
                         <span class="tag ${rm.cls}">${t.label ? esc(t.label) : `第 ${idx + 1} 队 · ${rm.label}`}</span>
                         ${t.overflowSaved ? `<span class="tag new-clear" title="已接近满层上限，自动将溢出强宠留给下一队">释放溢出:${esc(DEX[t.overflowSaved.id]?.name)}</span>` : ''}
                       </div>
@@ -15589,8 +15717,11 @@ window.PC_GAME_DATA = {"meta":{"build":"4683d5b759","syncedAt":"2026-12-27T20:26
         });
         wrap.querySelectorAll('[data-dyn-th]').forEach((btn) => {
           btn.addEventListener('click', () => {
+            state.farmUgTeams = 'dynamic';
             state.farmUgTheme = btn.dataset.dynTh;
+            if ($('#farm-ug-teams')) $('#farm-ug-teams').value = 'dynamic';
             if ($('#farm-ug-theme')) $('#farm-ug-theme').value = state.farmUgTheme;
+            renderUndergroundStatusBar();
             runFarmRecommend();
           });
         });

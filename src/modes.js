@@ -1665,6 +1665,7 @@
       const isMultiTerrain = themeKey === 'all';
       const evalRuns = options.runs || 6;
       const activeThemes = Array.isArray(options.activeThemes) ? options.activeThemes : [];
+      const openWaitingThemes = Array.isArray(options.openWaitingThemes) ? options.openWaitingThemes : activeThemes;
       const onProgress = options.onProgress || (() => {});
       const isCancelled = options.isCancelled || (() => false);
 
@@ -1686,6 +1687,7 @@
           maxStartFloor,
           isMultiTerrain,
           activeThemes,
+          openWaitingThemes,
           allowBorrow,
           excludeMegaLegends,
           reserveRecordTeam,
@@ -2075,7 +2077,7 @@
     async function recommendUndergroundUpgradedAsync(poolMons, themeKey, opts) {
       const yieldTick = () => new Promise((r) => setTimeout(r, 0));
       const {
-        numTeams, startMode, maxStartFloor, isMultiTerrain, activeThemes,
+        numTeams, startMode, maxStartFloor, isMultiTerrain, activeThemes, openWaitingThemes = activeThemes,
         allowBorrow, excludeMegaLegends, reserveRecordTeam, parkMode, customParked,
         planMode, precision, remainingRuns, recordAlreadyUsed, onProgress, isCancelled,
       } = opts;
@@ -2251,6 +2253,7 @@
           themeTypes: thObj.types || [],
           wave: meta.wave || 1,
           isActiveBay: !!meta.isActiveBay,
+          isOpenBay: !!meta.isOpenBay,
           label: meta.label || '',
         };
       };
@@ -2312,7 +2315,15 @@
 
       // Step B: 实时动态派队模式（针对当前选定单图输出 Top 3 方案）
       if (planMode === 'dynamic') {
-        const tk = themeKey === 'all' ? (activeThemes[0] && themeByKey[activeThemes[0]] ? activeThemes[0] : (recordInfo?.themeKey || 'lush')) : themeKey;
+        const dynParkSet = parkMode === 'custom' ? customParkSet : new Set(['ancient', 'dark', 'ossuary']);
+        const firstPlayableOpen = (openWaitingThemes || []).find((k) => themeByKey[k] && !dynParkSet.has(k));
+        const tk = themeKey === 'all'
+          ? (firstPlayableOpen
+            || (openWaitingThemes || []).find((k) => themeByKey[k])
+            || (activeThemes || []).find((k) => themeByKey[k])
+            || recordInfo?.themeKey
+            || 'lush')
+          : themeKey;
         const thObj = themeByKey[tk] || allThemes[0];
         const isRecTheme = !!(recordInfo && recordInfo.themeKey === tk);
         const holdRec = !!(reserveRecordTeam && recordInfo && !recordAlreadyUsed && remainingRuns > 1 && !isRecTheme);
@@ -2344,6 +2355,7 @@
             teams.push(makeTeamRecord(recordInfo.mons, tk, recordInfo.stats, {
               isRecordTeam: true,
               isActiveBay: activeThemes.includes(tk),
+              isOpenBay: openWaitingThemes.includes(tk),
               label: '方案 1 · 冲高纪录队',
             }));
           }
@@ -2370,6 +2382,7 @@
           pickedSigs.add(sig);
           teams.push(makeTeamRecord(v.mons, tk, v.stats, {
             isActiveBay: activeThemes.includes(tk),
+            isOpenBay: openWaitingThemes.includes(tk),
             altBorrows: v.altBorrows,
             label: `方案 ${teams.length + 1}`,
           }));
@@ -2504,11 +2517,15 @@
 
       if (isMultiTerrain) {
         const activeAllKeys = recordInfo ? [recordInfo.themeKey, ...activeNonRecKeys] : [...activeNonRecKeys];
-        // Wave 1: 冲高队 + 活跃非冲高 A 队联合互斥最优
-        const wave1Need = Math.min(activeNonRecKeys.length, Math.max(0, numTeams - (recordInfo ? 1 : 0)));
-        if (recordInfo) {
+        const openPlayableSet = new Set((openWaitingThemes || []).filter((k) => !parkedThemeKeys.includes(k)));
+        // Wave 1: 冲高队 + 活跃非冲高 A 队联合互斥最优（若仅剩 1 次且 remainingRuns<=1，则允许释放冲高宠）
+        const recReleasedForLast = !!(numTeams === 1 && remainingRuns <= 1 && recordInfo && !openPlayableSet.has(recordInfo.themeKey));
+        const holdRecGlobal = !!(recordInfo && !recReleasedForLast);
+        const recEntry = holdRecGlobal
+          ? { tk: recordInfo.themeKey, wave: 1, mons: recordInfo.mons, ownUids: [...recOwnedUids], isRecordTeam: true, preStats: recordInfo.stats }
+          : null;
+        if (recEntry) {
           for (const u of recOwnedUids) usedOwned.add(u);
-          finalTeams.push({ tk: recordInfo.themeKey, wave: 1, mons: recordInfo.mons, isRecordTeam: true, preStats: recordInfo.stats });
         }
         // 多起点求解若偶发无解，则逐槽贪心补齐，保证绝不丢队
         const fillMissingGreedy = (themeList, poolsMap, baseUsedSet) => {
@@ -2546,11 +2563,33 @@
         const aEntries = assignA
           .map((c, idx) => (c ? { tk: activeNonRecKeys[idx], wave: 1, mons: c.mons, ownUids: c.ownUids, estAvg: c.avg } : null))
           .filter(Boolean)
-          .sort((a, b) => b.estAvg - a.estAvg);
+          .sort((a, b) => (openPlayableSet.has(b.tk) ? 1 : 0) - (openPlayableSet.has(a.tk) ? 1 : 0) || (b.estAvg - a.estAvg));
 
-        for (let i = 0; i < Math.min(wave1Need, aEntries.length); i++) {
-          for (const u of aEntries[i].ownUids) usedOwned.add(u);
-          finalTeams.push(aEntries[i]);
+        const openEntries = aEntries.filter((e) => openPlayableSet.has(e.tk));
+        const otherEntries = aEntries.filter((e) => !openPlayableSet.has(e.tk));
+
+        // 排班顺序：
+        // - 当 numTeams < 活跃主题总数（如“仅排今日剩余 3 队”）：优先展示当前槽位可直接打的地形，再排冲高队与其余地形；
+        // - 当 numTeams >= 活跃主题总数（如 9/10/18 队全量排班）：冲高队置顶 #1，紧接着当前槽位可直接打的地形，再排其余与 B 队。
+        const orderedWave1 = [];
+        if (numTeams < activeAllKeys.length) {
+          if (recEntry && openPlayableSet.has(recEntry.tk)) {
+            orderedWave1.push(recEntry, ...openEntries, ...otherEntries);
+          } else if (recEntry) {
+            orderedWave1.push(...openEntries, recEntry, ...otherEntries);
+          } else {
+            orderedWave1.push(...openEntries, ...otherEntries);
+          }
+        } else {
+          if (recEntry) orderedWave1.push(recEntry);
+          orderedWave1.push(...openEntries, ...otherEntries);
+        }
+
+        const pickedWave1 = orderedWave1.slice(0, Math.min(numTeams, orderedWave1.length));
+        usedOwned.clear();
+        for (const entry of pickedWave1) {
+          for (const u of entry.ownUids) usedOwned.add(u);
+          finalTeams.push(entry);
         }
 
         // Wave 2: 若 numTeams > Wave 1（例如 10 队或 18 队完整 9A+9B），在剩余未占用精灵池中做互斥联合优化
@@ -2627,6 +2666,7 @@
             isRecordTeam: true,
             wave: ft.wave,
             isActiveBay: activeThemes.includes(ft.tk),
+            isOpenBay: openWaitingThemes.includes(ft.tk),
             altBorrows: aud.altBorrows,
           }));
           if (recordInfo) {
@@ -2638,6 +2678,7 @@
           teams.push(makeTeamRecord(aud.bestMons, ft.tk, stats, {
             wave: ft.wave,
             isActiveBay: activeThemes.includes(ft.tk),
+            isOpenBay: openWaitingThemes.includes(ft.tk),
             altBorrows: aud.altBorrows,
           }));
         }
@@ -2680,6 +2721,7 @@
         recordInfo,
         parkedThemes: parkedThemeKeys,
         parkedBackups,
+        openWaitingThemes,
         allowBorrow,
         excludeMegaLegends,
       };

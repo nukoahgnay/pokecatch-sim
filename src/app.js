@@ -998,13 +998,24 @@
         : `<span class="tag ban">未排除（含 ${blockedItems.length} 只今日已用/占用精灵）</span>`;
 
     const openHtml = st.openWaitingThemes.length
-      ? `<span class="tag new-clear">📍 空闲待派：${st.openWaitingThemes.map((k) => `${thIcons[k] || ''}${esc(thMap[k]?.name || k)}`).join(' / ')}</span>`
+      ? `<span class="ug-open-bays">📍 空闲待派：${st.openWaitingThemes.map((k) => `<button type="button" class="ug-bay-pill" data-bay-dyn="${k}" title="点击立即按当前剩余盒子动态推荐此地形">${thIcons[k] || ''}${esc(thMap[k]?.name || k)}</button>`).join('')}</span>`
       : '';
     const flightHtml = st.inFlightThemes.length
       ? `<span class="tag">⛏️ 探索中：${st.inFlightThemes.map((k) => `${thIcons[k] || ''}${esc(thMap[k]?.name || k)}`).join(' / ')}</span>`
       : '';
 
     textEl.innerHTML = `${dateHtml} ${exclDesc} ${openHtml} ${flightHtml}`;
+    textEl.querySelectorAll('[data-bay-dyn]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.bayDyn;
+        state.farmUgTeams = 'dynamic';
+        state.farmUgTheme = k;
+        if ($('#farm-ug-teams')) $('#farm-ug-teams').value = 'dynamic';
+        if ($('#farm-ug-theme')) $('#farm-ug-theme').value = k;
+        renderUndergroundStatusBar();
+        runFarmRecommend();
+      });
+    });
 
     if (remainBtn) {
       remainBtn.hidden = state.autoPoolMode !== 'box';
@@ -2117,8 +2128,10 @@
         const activeThemes = ugStatus.activeThemes;
         const ugRaw = state.save?.raw?.under || {};
         const recordAlreadyUsed = !!(ugRaw.log && ugStatus.isToday && ugStatus.usedTodaySet.size > 0 && state.farmUgReserveRecord && false);
+        const defaultParkSet = new Set(state.farmUgParkMode === 'custom' ? (state.farmUgParkedThemes || []) : ['ancient', 'dark', 'ossuary']);
+        const firstPlayableBay = ugStatus.openWaitingThemes.find((k) => !defaultParkSet.has(k));
         const effTheme = (isDynamicMode && state.farmUgTheme === 'all')
-          ? (ugStatus.openWaitingThemes[0] || ugStatus.activeThemes[0] || 'lush')
+          ? (firstPlayableBay || ugStatus.openWaitingThemes[0] || ugStatus.activeThemes[0] || 'lush')
           : state.farmUgTheme;
         const res = await modes.recommendUndergroundDailyPlanAsync(ugPool, effTheme, {
           numTeams: targetNumTeams,
@@ -2126,6 +2139,7 @@
           maxStartFloor: state.farmUgMaxStart,
           runs: state.farmUgPrecision === 'high' ? 30 : state.farmUgPrecision === 'fast' ? 10 : 14,
           activeThemes,
+          openWaitingThemes: ugStatus.openWaitingThemes,
           allowMegaSwap: state.allowMegaSwap,
           allowBorrow: state.farmUgAllowBorrow,
           excludeMegaLegends: state.farmUgNoMegaLeg,
@@ -2163,16 +2177,37 @@
           core: { label: '💎 中坚产晶队', cls: 'rank' },
           filler: { label: '📦 凑次练级队', cls: '' },
         };
-        const activeParts = [];
-        if (ugStatus.openWaitingThemes.length) {
-          activeParts.push(`空闲待派：<b>${ugStatus.openWaitingThemes.map((k) => `${thIcons[k] || ''}${thMap[k]?.name || k}`).join(' / ')}</b>`);
+        let activeBanner = '';
+        if (ugStatus.hasSave) {
+          const curBayMap = state.save?.raw?.under?.next || {};
+          const busyBayMap = new Map();
+          for (const sl of ugStatus.slots || []) {
+            if (sl && sl.bay != null) busyBayMap.set(Number(sl.bay), sl.theme);
+          }
+          const parkedSet = new Set(
+            (res.parkedThemes && res.parkedThemes.length)
+              ? res.parkedThemes
+              : (state.farmUgParkMode === 'custom' ? (state.farmUgParkedThemes || []) : (state.farmUgParkMode === 'auto' ? ['ancient', 'dark', 'ossuary'] : []))
+          );
+          const bayChips = [];
+          for (let bay = 0; bay < ugStatus.totalBays; bay++) {
+            if (busyBayMap.has(bay)) {
+              const bk = busyBayMap.get(bay);
+              bayChips.push(`<span class="ug-bay-chip is-busy">${bay}号槽 ${thIcons[bk] || ''}${esc(thMap[bk]?.name || bk)} · ⛏️探索中</span>`);
+              continue;
+            }
+            const bk = curBayMap[bay] ?? curBayMap[String(bay)];
+            if (!bk) continue;
+            if (parkedSet.has(bk)) {
+              bayChips.push(`<span class="ug-bay-chip is-park">${bay}号槽 ${thIcons[bk] || ''}${esc(thMap[bk]?.name || bk)} → 🅿️停靠别打</span>`);
+            } else {
+              bayChips.push(`<button type="button" class="ug-bay-chip is-play" data-dyn-th="${bk}" title="点击立即动态推荐此槽位阵容">${bay}号槽 ${thIcons[bk] || ''}${esc(thMap[bk]?.name || bk)} → ▶️可直接打</button>`);
+            }
+          }
+          if (bayChips.length) {
+            activeBanner = `<div class="ug-bay-strip"><span class="muted small">📍 当前存档槽位：</span>${bayChips.join('')}</div>`;
+          }
         }
-        if (ugStatus.inFlightThemes.length) {
-          activeParts.push(`探索中：<b>${ugStatus.inFlightThemes.map((k) => `${thIcons[k] || ''}${thMap[k]?.name || k}`).join(' / ')}</b>`);
-        }
-        const activeBanner = activeParts.length
-          ? `<div style="margin-top:6px;font-size:12px;color:#7bd0ff;">📍 当前存档坑位（${activeParts.join(' · ')}）</div>`
-          : '';
         let parkBanner = '';
         if (res.parkedThemes && res.parkedThemes.length) {
           const curBayMap = state.save?.raw?.under?.next || {};
@@ -2278,7 +2313,7 @@
                     <div class="rec-hd">
                       <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
                         <span class="tag gem-tag">${tIcon} ${waveLabel}${esc(t.themeName)}（${t.themeTypes.map((x) => TYPES[x]?.name || x).join('/')}）</span>
-                        ${t.isActiveBay ? '<span class="tag new-clear">📍 当前已刷出</span>' : ''}
+                        ${t.isOpenBay ? '<span class="tag new-clear">📍 当前槽位可直接打</span>' : t.isActiveBay ? '<span class="tag">⛏️ 探索中</span>' : (res.isMultiTerrain ? '<span class="tag" style="opacity:0.78;">🔄 后续刷出时用</span>' : '')}
                         <span class="tag ${rm.cls}">${t.label ? esc(t.label) : `第 ${idx + 1} 队 · ${rm.label}`}</span>
                         ${t.overflowSaved ? `<span class="tag new-clear" title="已接近满层上限，自动将溢出强宠留给下一队">释放溢出:${esc(DEX[t.overflowSaved.id]?.name)}</span>` : ''}
                       </div>
@@ -2331,8 +2366,11 @@
         });
         wrap.querySelectorAll('[data-dyn-th]').forEach((btn) => {
           btn.addEventListener('click', () => {
+            state.farmUgTeams = 'dynamic';
             state.farmUgTheme = btn.dataset.dynTh;
+            if ($('#farm-ug-teams')) $('#farm-ug-teams').value = 'dynamic';
             if ($('#farm-ug-theme')) $('#farm-ug-theme').value = state.farmUgTheme;
+            renderUndergroundStatusBar();
             runFarmRecommend();
           });
         });
