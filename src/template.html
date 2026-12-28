@@ -406,8 +406,10 @@
             <option value="remain">🎯 按今日剩余次数排班（读取存档）</option>
             <option value="dynamic">⚡ 实时动态派队（当前选定图最优 3 方案）</option>
             <option value="18">18 队（9 活跃图 A+B 完整双套 · 0 冲突）</option>
-            <option value="10" selected>10 队（v0.6+ 满额每日 · 冲高 + 9 主力）</option>
-            <option value="9">9 队（+1 槽位每日）</option>
+            <option value="12">12 队（0 停靠全 12 图各 1 队 · 0 冲突）</option>
+            <option value="11">11 队（停 1 槽 11 图各 1 队 · 0 冲突）</option>
+            <option value="10" selected>10 队（停 2 槽 10 图各 1 队 · 默认）</option>
+            <option value="9">9 队（停 3 槽 9 图各 1 队）</option>
             <option value="8">8 队（基础每日）</option>
             <option value="6">前 6 队</option>
             <option value="3">前 3 队</option>
@@ -435,16 +437,26 @@
           <input type="checkbox" id="farm-ug-reserve-record" checked />
           <span>🏆 保留 1 队专冲最高层</span>
         </label>
-        <label class="chk" title="排除 8 只 Mega / 原始神兽（超梦X/Y、拉帝亚斯/欧斯、原始盖欧卡/固拉多、烈空坐、蒂安希）">
-          <input type="checkbox" id="farm-ug-no-mega-leg" checked />
-          <span>🚫 排除 8 只 Mega/原始神兽</span>
+        <label class="chk" title="自动把背包现成闲置闪超级石、已有未满阶强力胚子、短时间可抓的未闪神兽按 R5 满味纳入预演，并输出养成/抓闪清单">
+          <input type="checkbox" id="farm-ug-include-upgrades" />
+          <span>🌱 纳入可现场拉满 + 可抓闪神兽</span>
         </label>
         <label class="field ug-adv-field">
-          <span>停靠槽策略（12→9 图）</span>
+          <span>Mega 神兽</span>
+          <select id="farm-ug-mega-leg-mode">
+            <option value="unowned" selected>🚫 排除未拥有（保留已有）</option>
+            <option value="all">🚫 排除全部 8 只</option>
+            <option value="none">✨ 允许全部 Mega 神兽</option>
+          </select>
+        </label>
+        <label class="field ug-adv-field">
+          <span>停靠槽策略</span>
           <select id="farm-ug-park-mode">
-            <option value="auto" selected>🅿️ 自动停靠最差 3 图（推荐）</option>
+            <option value="auto-2" selected>🅿️ 自动停 2 槽（~3.5h · 10 图推荐）</option>
+            <option value="auto-1">🅿️ 自动停 1 槽（~2.4h · 11 图）</option>
+            <option value="none">⚡ 0 停靠（4 槽全开 ~1.8h · 12 图）</option>
+            <option value="auto-3">🅿️ 自动停 3 槽（~7.1h · 9 图极限）</option>
             <option value="custom">🅿️ 手动指定停靠图</option>
-            <option value="none">不停靠（全 12 图）</option>
           </select>
         </label>
         <label class="field ug-adv-field">

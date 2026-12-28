@@ -81,9 +81,10 @@
     farmUgExcludeUsed: true,
     farmUgAllowBorrow: true,
     farmUgReserveRecord: true,
-    farmUgNoMegaLeg: true,
-    farmUgParkMode: 'auto',
-    farmUgParkedThemes: ['ancient', 'dark', 'ossuary'],
+    farmUgMegaLegMode: 'unowned',
+    farmUgIncludeUpgrades: false,
+    farmUgParkMode: 'auto-2',
+    farmUgParkedThemes: ['ancient', 'dark'],
     farmUgPrecision: 'std',
     farmRunning: false,
     farmCancelled: false,
@@ -2019,12 +2020,13 @@
 
   function monChipHtml(m, extraText = '') {
     const d = DEX[m.id];
-    const isBor = !!(m._borrowed || String(m.uid || '').startsWith('bor:'));
+    const isBor = !!(m._borrowed || m.lent || m._source === 'lent' || String(m.uid || '').startsWith('bor:'));
     const borBadge = isBor ? '<span class="tag borrow-tag" title="好友借宠（自动继承你的地区闪图鉴，无禁技）">借</span>' : '';
     const megaBadge = d?.mega ? '<span class="tag gem-tag">M</span>' : '';
+    const upBadge = m._upgradeTag ? `<span class="tag upgrade-tag" title="${esc(m._gemNote || m._upgradeTag)}">${esc(m._upgradeTag)}</span>` : '';
     return `
       <span class="rec-mon-chip">
-        ${borBadge}${megaBadge}${megaSwapBadgeHtml(m)}<b>${esc(d?.name || m.id)}</b>
+        ${borBadge}${megaBadge}${megaSwapBadgeHtml(m)}<b>${esc(d?.name || m.id)}</b>${upBadge}
         ${d ? d.types.map(typeChipHtml).join('') : ''}
         <span class="muted">${esc(lvBadgeText(m))} R${engine.rankOf(m)}${m.shiny ? '★' : ''}${extraText ? ' · ' + esc(extraText) : ''}</span>
       </span>
@@ -2128,7 +2130,16 @@
         const activeThemes = ugStatus.activeThemes;
         const ugRaw = state.save?.raw?.under || {};
         const recordAlreadyUsed = !!(ugRaw.log && ugStatus.isToday && ugStatus.usedTodaySet.size > 0 && state.farmUgReserveRecord && false);
-        const defaultParkSet = new Set(state.farmUgParkMode === 'custom' ? (state.farmUgParkedThemes || []) : ['ancient', 'dark', 'ossuary']);
+        const defaultParkArr = state.farmUgParkMode === 'custom'
+          ? (state.farmUgParkedThemes || [])
+          : state.farmUgParkMode === 'auto-3'
+            ? ['ancient', 'dark', 'ossuary']
+            : state.farmUgParkMode === 'auto-1'
+              ? ['dark']
+              : state.farmUgParkMode === 'none'
+                ? []
+                : ['ancient', 'dark'];
+        const defaultParkSet = new Set(defaultParkArr);
         const firstPlayableBay = ugStatus.openWaitingThemes.find((k) => !defaultParkSet.has(k));
         const effTheme = (isDynamicMode && state.farmUgTheme === 'all')
           ? (firstPlayableBay || ugStatus.openWaitingThemes[0] || ugStatus.activeThemes[0] || 'lush')
@@ -2142,7 +2153,8 @@
           openWaitingThemes: ugStatus.openWaitingThemes,
           allowMegaSwap: state.allowMegaSwap,
           allowBorrow: state.farmUgAllowBorrow,
-          excludeMegaLegends: state.farmUgNoMegaLeg,
+          excludeMegaLegends: state.farmUgMegaLegMode,
+          includeUpgrades: state.farmUgIncludeUpgrades,
           reserveRecordTeam: state.farmUgReserveRecord,
           parkMode: state.farmUgParkMode,
           parkedThemes: state.farmUgParkedThemes,
@@ -2187,7 +2199,7 @@
           const parkedSet = new Set(
             (res.parkedThemes && res.parkedThemes.length)
               ? res.parkedThemes
-              : (state.farmUgParkMode === 'custom' ? (state.farmUgParkedThemes || []) : (state.farmUgParkMode === 'auto' ? ['ancient', 'dark', 'ossuary'] : []))
+              : defaultParkArr
           );
           const bayChips = [];
           for (let bay = 0; bay < ugStatus.totalBays; bay++) {
@@ -2276,6 +2288,28 @@
           `
           : '';
 
+        const upgradeBoxHtml = (res.upgradeChecklist && res.upgradeChecklist.length)
+          ? `
+            <div class="panel ug-upgrade-box" style="margin-bottom:12px;">
+              <div class="panel-hd" style="margin-bottom:8px;">
+                <h2>🌱 本方案需要新练 / 装石 / 抓闪清单（共 ${res.upgradeChecklist.length} 只）</h2>
+                <span class="muted small">已自动排除未拥有的 Mega 神兽</span>
+              </div>
+              <div class="ug-upgrade-list">
+                ${res.upgradeChecklist.map((u) => {
+                  const kBadge = u.kind === 'stone' ? '💎 装石' : u.kind === 'catch' ? '🎯 抓闪' : '🍬 升阶';
+                  return `<div class="ug-upgrade-item">
+                    <b>${kBadge} ${esc(u.name)}${u.shiny ? '★' : ''}</b>
+                    <span class="tag upgrade-tag">${esc(u.tag)}</span>
+                    <span class="tag gem-tag">${thIcons[u.themeKey] || ''}打【${esc(u.themeName)}】</span>
+                    <span class="muted small">${esc(u.gemNote)}</span>
+                  </div>`;
+                }).join('')}
+              </div>
+            </div>
+          `
+          : '';
+
         wrap.innerHTML = `
           <div class="scan-kpis">
             ${recSummaryCard}
@@ -2283,12 +2317,13 @@
             <div class="kpi-card ok"><small>${isDynamicMode ? '推荐方案 1 均层' : `总推进层数（${res.teams.length} 队）`}</small><b>${isDynamicMode ? (res.teams[0]?.stats.avgFloor.toFixed(1) + 'F') : (tot.cleared + ' 层')}</b></div>
             <div class="kpi-card"><small>${res.recordInfo ? '平均单趟 / 碎片' : '梯队构成（冲高/尖刀/中坚/凑次）'}</small><b>${res.recordInfo ? `${(res.teams.reduce((s, t) => s + t.stats.avgFloor, 0) / Math.max(1, res.teams.length)).toFixed(1)}F · ${Math.round(tot.shards)}碎` : `${tot.record || 0}/${tot.spearhead}/${tot.core}/${tot.filler}`}</b></div>
           </div>
+          ${upgradeBoxHtml}
 
           <div class="panel">
             <div class="panel-hd">
               <div>
                 <h2>⛏️ 地下通道${isDynamicMode ? '' : (isRemainMode && state.autoPoolMode === 'box' ? '今日剩余 ' : '每日 ')}${isDynamicMode ? '' : `${res.teams.length} 队`}最优编队 · ${esc(thName)} <span class="tag">${esc(poolLabel)}</span></h2>
-                <div class="muted small" style="margin-top:2px;">v0.6.35 规则：12 地形最深 1000 层（250F 起 5s/层 + 额外野怪），每日 10 次 ×1.2 收益${res.allowBorrow ? ' · 已启用好友借宠（每队 ≤1 借宠 + ≤1 Mega）' : ''}${res.excludeMegaLegends ? ' · 已排除 8 只 Mega 神兽' : ''} · 星桃果 ${tot.starf.toFixed(1)} · 石板 ${tot.plate.toFixed(2)}</div>
+                <div class="muted small" style="margin-top:2px;">v0.6.35 规则：12 地形最深 1000 层（250F 起 5s/层 + 额外野怪），每日 10 次 ×1.2 收益${res.allowBorrow ? ' · 已启用好友借宠（每队 ≤1 借宠 + ≤1 Mega）' : ''}${res.excludeMegaLegends === 'all' ? ' · 已排除全部 8 只 Mega 神兽' : res.excludeMegaLegends === 'unowned' ? ' · 已排除未拥有 Mega 神兽' : ''} · 星桃果 ${tot.starf.toFixed(1)} · 石板 ${tot.plate.toFixed(2)}</div>
                 ${activeBanner}
                 ${parkBanner}
                 ${dynBanner}
@@ -3770,9 +3805,16 @@
     });
     $('#farm-ug-allow-borrow')?.addEventListener('change', (e) => { state.farmUgAllowBorrow = e.target.checked; });
     $('#farm-ug-reserve-record')?.addEventListener('change', (e) => { state.farmUgReserveRecord = e.target.checked; });
-    $('#farm-ug-no-mega-leg')?.addEventListener('change', (e) => { state.farmUgNoMegaLeg = e.target.checked; });
+    $('#farm-ug-include-upgrades')?.addEventListener('change', (e) => { state.farmUgIncludeUpgrades = e.target.checked; });
+    $('#farm-ug-mega-leg-mode')?.addEventListener('change', (e) => { state.farmUgMegaLegMode = e.target.value; });
     $('#farm-ug-park-mode')?.addEventListener('change', (e) => {
       state.farmUgParkMode = e.target.value;
+      // 若当前队数处于标准档位（9/10/11/12），自动同步队数匹配活跃图数
+      const syncMap = { 'auto-3': 9, 'auto-2': 10, 'auto-1': 11, none: 12 };
+      if (syncMap[state.farmUgParkMode] && [9, 10, 11, 12].includes(Number(state.farmUgTeams))) {
+        state.farmUgTeams = syncMap[state.farmUgParkMode];
+        if ($('#farm-ug-teams')) $('#farm-ug-teams').value = String(state.farmUgTeams);
+      }
       renderUgParkChips();
     });
     $('#farm-ug-precision')?.addEventListener('change', (e) => { state.farmUgPrecision = e.target.value; });

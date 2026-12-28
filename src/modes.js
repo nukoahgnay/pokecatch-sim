@@ -1276,7 +1276,161 @@
     };
 
     function isBorrowedMon(m) {
-      return !!(m && (m._borrowed || String(m.uid || '').startsWith('bor:')));
+      return !!(m && (m._borrowed || m.lent || m._source === 'lent' || String(m.uid || '').startsWith('bor:')));
+    }
+
+    function normalizeMegaLegMode(val) {
+      if (val === 'unowned' || val === 'all' || val === 'none') return val;
+      return val ? 'all' : 'none';
+    }
+
+    function filterMegaLegByMode(mons, mode) {
+      const m = normalizeMegaLegMode(mode);
+      if (m === 'none') return mons;
+      if (m === 'all') return mons.filter((x) => !isMegaLegend(x));
+      // 'unowned': 保留候选池/存档中已拥有的 Mega 神兽，仅排除未拥有的
+      return mons;
+    }
+
+    const UG_CATCHABLE_SHINY_IDS = [646, 64903, 64501, 639, 48701, 384, 494, 146, 145, 647, 721, 243, 245, 64201];
+    function ugGemTierOf(sp) {
+      if (!sp) return 2;
+      if (sp.mega && sp.legend) return 4;
+      if (sp.mega) return 2; // 普通 Mega 吃对应基础种/T2 或 T4；这里仅作提示标注
+      if (sp.legend || sp.mythical) return 3;
+      const bst = Object.values(sp.stats || {}).reduce((a, b) => a + b, 0);
+      return bst >= 540 ? 2 : 1;
+    }
+    function ugGemNoteFor(sp, curRank, saveRaw) {
+      const gems = saveRaw?.under?.gems || {};
+      const need = (() => { let s = 0; for (let k = (curRank || 0) + 1; k <= (C.RANK_MAX || 5); k++) s += k; return s; })();
+      const t = sp.mega && sp.legend ? 4 : (sp.legend || sp.mythical ? 3 : 2);
+      const types = [...new Set(sp.types || [])];
+      const haveParts = types.map((tp) => `${(DATA.types?.[tp]?.name || tp)}:${gems[tp + ':' + t] || 0}`);
+      const haveSum = types.reduce((a, tp) => a + (gems[tp + ':' + t] || 0), 0);
+      const tagT = t === 4 ? '至尊' : t === 3 ? '神兽' : 'T2';
+      return need > 0 ? `需${need}颗${tagT}宝石（现有 ${haveParts.join('+')} = ${haveSum}）` : '已满阶';
+    }
+
+    // 生成「可现场拉满 + 装现成闪石 + 短时间可抓新闪神兽」预演池（严格排除未拥有 Mega 神兽）
+    function buildUndergroundUpgradePool(poolMons, saveRaw, options = {}) {
+      const megaLegMode = normalizeMegaLegMode(options.excludeMegaLegends ?? 'unowned');
+      const allSrc = (poolMons || []).filter((m) => m && DEX[m.id] && !isBorrowedMon(m));
+      const megaStones = DATA.megaGems || [];
+      const unusedShinyStoneByBase = new Map();
+      const sMap = saveRaw?.mega?.s || {};
+      for (const g of megaStones) {
+        const arr = sMap[g.key];
+        if (Array.isArray(arr) && arr[0] >= 1 && arr[1] === 0 && g.base && g.mega && DEX[g.mega]) {
+          unusedShinyStoneByBase.set(g.base, g);
+        }
+      }
+
+      const bossByFoe = new Map();
+      for (const b of DATA.bosses || []) {
+        if (b?.foeId != null && !bossByFoe.has(b.foeId)) bossByFoe.set(b.foeId, b);
+      }
+
+      const makeIdeal = (id, shiny, uidOverride, meta = {}) => {
+        const sp = DEX[id];
+        if (!sp) return null;
+        const main = sp.stats.spa > sp.stats.atk ? 'spa' : 'atk';
+        const dump = [383, 74601, 487, 48701, 384, 73821].includes(id) ? 'spe' : (main === 'spa' ? 'atk' : 'spa');
+        const m = {
+          uid: uidOverride || `up:${id}:${shiny ? 1 : 0}`,
+          _origUid: uidOverride || undefined,
+          id,
+          level: 100,
+          rank: C.RANK_MAX || 5,
+          shiny: !!shiny && !sp.noShiny,
+          taste: { h: dump, up: { [main]: 25 }, sw: {}, n: 25 },
+          _source: meta._source || 'upgrade',
+          _upgradeKind: meta.kind,
+          _upgradeTag: meta.tag,
+          _gemNote: meta.gemNote,
+        };
+        const stMoves = engine.learnOf(m).filter(([lv, k]) => lv <= 100 && ST.moves?.[k] && engine.movePower(k) === 0).map(([, k]) => k);
+        if (stMoves.length) m.ban = [...new Set(stMoves)];
+        return m;
+      };
+
+      const out = [];
+      const seenKey = new Set();
+      const pushMon = (m) => {
+        if (!m || !DEX[m.id]) return;
+        if (megaLegMode === 'all' && isMegaLegend(m)) return;
+        const k = `${m.id}:${m.shiny ? 1 : 0}`;
+        if (seenKey.has(k)) return;
+        seenKey.add(k);
+        out.push(m);
+      };
+
+      // A. 现有 R5（若为异色基础种且背包有闲置闪超级石，直接升级预览为 Mega 形态）
+      const r5List = allSrc.filter((m) => (m.rank || 0) >= (C.RANK_MAX || 5));
+      for (const m of r5List) {
+        if (m.shiny && unusedShinyStoneByBase.has(m.id)) {
+          const g = unusedShinyStoneByBase.get(m.id);
+          const up = makeIdeal(g.mega, true, m.uid, {
+            kind: 'stone',
+            tag: '装现成闪石',
+            gemNote: `背包已有 ${g.key} 闪石（0 成本立刻进化）`,
+            _source: m._source || 'pc',
+          });
+          if (up && !(megaLegMode === 'all' && isMegaLegend(up))) {
+            pushMon(up);
+            continue;
+          }
+        }
+        if (!(megaLegMode === 'all' && isMegaLegend(m))) pushMon(m);
+      }
+
+      // B. 现有 < R5 强力胚子（全部神兽 + 全部 Mega + 闪光 BST>=540）
+      const bestSub = new Map();
+      for (const m of allSrc) {
+        if ((m.rank || 0) >= (C.RANK_MAX || 5)) continue;
+        const sp = DEX[m.id];
+        if (!sp) continue;
+        const bst = Object.values(sp.stats || {}).reduce((a, b) => a + b, 0);
+        const keep = sp.legend || sp.mythical || sp.mega || (m.shiny && bst >= 540);
+        if (!keep) continue;
+        const k = `${m.id}:${m.shiny ? 1 : 0}`;
+        const prev = bestSub.get(k);
+        if (!prev || (m.rank || 0) > (prev.rank || 0) || (m.level || 0) > (prev.level || 0)) bestSub.set(k, m);
+      }
+      for (const m of bestSub.values()) {
+        if (megaLegMode === 'all' && isMegaLegend(m)) continue;
+        const sp = DEX[m.id];
+        const up = makeIdeal(m.id, m.shiny, m.uid, {
+          kind: 'train',
+          tag: `已有R${m.rank || 0}→R5`,
+          gemNote: ugGemNoteFor(sp, m.rank || 0, saveRaw),
+          _source: m._source || 'pc',
+        });
+        pushMon(up);
+      }
+
+      // C. 短时间可抓的未闪神兽（严格排除 Mega 神兽）
+      const ownedShinyIds = new Set(allSrc.filter((m) => m.shiny).map((m) => m.id));
+      // 盖诺赛克特与火焰卡带共用同一只物理闪胚 uid
+      const geneUid = 'up:649:1';
+      for (const id of UG_CATCHABLE_SHINY_IDS) {
+        const sp = DEX[id];
+        if (!sp || isMegaLegend({ id })) continue;
+        if (ownedShinyIds.has(id)) continue;
+        const baseId = id === 64903 ? 649 : id;
+        const boss = bossByFoe.get(id) || bossByFoe.get(baseId);
+        const stage = (boss && saveRaw && engine.bossChromaStage) ? engine.bossChromaStage(boss, saveRaw) : 0;
+        const zoneName = boss?.zoneName || (DATA.regions?.find((r) => r.key === sp.region)?.name || '');
+        const tag = stage === 2 ? '已过闪直接抓!' : (zoneName ? `去抓闪(${zoneName})` : '去抓闪');
+        const up = makeIdeal(id, true, id === 64903 ? geneUid : `up:${id}:1`, {
+          kind: 'catch',
+          tag,
+          gemNote: ugGemNoteFor(sp, 0, saveRaw),
+        });
+        pushMon(up);
+      }
+
+      return out;
     }
 
     function buildUndergroundBorrowPool() {
@@ -1368,7 +1522,7 @@
       const yieldTick = () => new Promise((r) => setTimeout(r, 0));
       const startFloor = options.startFloor || 150;
       const allowBorrow = options.allowBorrow !== false;
-      const excludeMegaLegends = !!options.excludeMegaLegends;
+      const megaLegMode = normalizeMegaLegMode(options.excludeMegaLegends);
       const precision = options.precision || 'std';
       const onProgress = options.onProgress || (() => {});
       const isCancelled = options.isCancelled || (() => false);
@@ -1382,7 +1536,7 @@
       const ownMons = [];
       for (const m of poolMons || []) {
         if (!m || !DEX[m.id]) continue;
-        if (excludeMegaLegends && isMegaLegend(m)) continue;
+        if (megaLegMode === 'all' && isMegaLegend(m)) continue;
         if (isBorrowedMon(m)) continue;
         const ou = origUidOf(m);
         if (ou && seenOrig.has(ou)) continue;
@@ -1394,18 +1548,21 @@
       const cacheKey = [
         startFloor,
         allowBorrow ? 1 : 0,
-        excludeMegaLegends ? 1 : 0,
+        megaLegMode,
+        options.borrowSource || 'ideal',
         precision,
         targetKeys.join(','),
         ownMons.length,
-        ownMons.slice(0, 25).map((m) => `${m.uid}:${m.rank || 0}:${m.level || 0}:${m.shiny ? 1 : 0}`).join(','),
+        ownMons.slice(0, 25).map((m) => `${m.uid}:${m.id}:${m.rank || 0}:${m.level || 0}:${m.shiny ? 1 : 0}`).join(','),
       ].join('|');
       if (ugRecordCache.has(cacheKey)) {
         const cached = ugRecordCache.get(cacheKey);
         return { ...cached, mons: cached.mons.slice(), top3Themes: cached.top3Themes.slice() };
       }
 
-      const borPool = allowBorrow ? buildUndergroundBorrowPool() : [];
+      const borPool = allowBorrow
+        ? (options.borrowSource === 'real' ? (Array.isArray(options.realBorrows) ? options.realBorrows : []) : buildUndergroundBorrowPool())
+        : [];
       const screenRuns = precision === 'high' ? 6 : precision === 'fast' ? 2 : 3;
       const finalRuns = precision === 'high' ? 32 : precision === 'fast' ? 10 : 16;
 
@@ -1670,16 +1827,19 @@
       const isCancelled = options.isCancelled || (() => false);
 
       const allowBorrow = !!options.allowBorrow;
-      const excludeMegaLegends = !!options.excludeMegaLegends;
+      const borrowSource = options.borrowSource || 'ideal'; // 'ideal' | 'real'
+      const realBorrows = Array.isArray(options.realBorrows) ? options.realBorrows : [];
+      const excludeMegaLegends = normalizeMegaLegMode(options.excludeMegaLegends);
+      const includeUpgrades = !!options.includeUpgrades;
       const reserveRecordTeam = !!options.reserveRecordTeam;
-      const parkMode = options.parkMode || 'none'; // 'auto' | 'custom' | 'none'
+      const parkMode = options.parkMode || 'none'; // 'auto-2' | 'auto' | 'auto-1' | 'auto-3' | 'custom' | 'none'
       const customParked = Array.isArray(options.parkedThemes) ? options.parkedThemes : [];
       const planMode = options.planMode || 'global'; // 'global' | 'dynamic'
       const precision = options.precision || 'std'; // 'fast' | 'std' | 'high'
       const remainingRuns = options.remainingRuns != null ? Number(options.remainingRuns) : 10;
       const recordAlreadyUsed = !!options.recordAlreadyUsed;
 
-      const useUpgraded = allowBorrow || excludeMegaLegends || reserveRecordTeam || parkMode !== 'none' || planMode === 'dynamic';
+      const useUpgraded = allowBorrow || excludeMegaLegends !== 'none' || includeUpgrades || reserveRecordTeam || parkMode !== 'none' || planMode === 'dynamic';
       if (useUpgraded) {
         return await recommendUndergroundUpgradedAsync(poolMons, themeKey, {
           numTeams,
@@ -1689,7 +1849,10 @@
           activeThemes,
           openWaitingThemes,
           allowBorrow,
+          borrowSource,
+          realBorrows,
           excludeMegaLegends,
+          includeUpgrades,
           reserveRecordTeam,
           parkMode,
           customParked,
@@ -2078,9 +2241,13 @@
       const yieldTick = () => new Promise((r) => setTimeout(r, 0));
       const {
         numTeams, startMode, maxStartFloor, isMultiTerrain, activeThemes, openWaitingThemes = activeThemes,
-        allowBorrow, excludeMegaLegends, reserveRecordTeam, parkMode, customParked,
+        allowBorrow, borrowSource = 'ideal', realBorrows = [], excludeMegaLegends, includeUpgrades = false,
+        reserveRecordTeam, parkMode, customParked,
         planMode, precision, remainingRuns, recordAlreadyUsed, onProgress, isCancelled,
       } = opts;
+      const megaLegMode = normalizeMegaLegMode(excludeMegaLegends);
+      const isAutoPark = parkMode === 'auto' || parkMode === 'auto-1' || parkMode === 'auto-2' || parkMode === 'auto-3';
+      const autoParkCount = parkMode === 'auto-1' ? 1 : parkMode === 'auto-3' ? 3 : 2;
 
       const allThemes = U.THEMES || [];
       const themeByKey = Object.fromEntries(allThemes.map((th) => [th.key, th]));
@@ -2096,13 +2263,16 @@
         ? (Number(startMode) || 150)
         : Math.min(maxStartFloor || 150, 150);
 
-      // 预处理候选池（排除 Mega 神兽、去重物理个体）
-      const rawValid = (poolMons || []).filter((m) => m && DEX[m.id] && !(excludeMegaLegends && isMegaLegend(m)) && !isBorrowedMon(m));
-      const validMons = expandPool(rawValid, opts).filter((m) => m && DEX[m.id] && !(excludeMegaLegends && isMegaLegend(m)));
+      // 预处理候选池（排除未拥有/全部 Mega 神兽、可选纳入可现场拉满/可抓闪神兽预演池、去重物理个体）
+      const basePool = includeUpgrades
+        ? buildUndergroundUpgradePool(poolMons, opts.saveRaw, { excludeMegaLegends: megaLegMode })
+        : (poolMons || []);
+      const rawValid = basePool.filter((m) => m && DEX[m.id] && !(megaLegMode === 'all' && isMegaLegend(m)) && !isBorrowedMon(m));
+      const validMons = expandPool(rawValid, opts).filter((m) => m && DEX[m.id] && !(megaLegMode === 'all' && isMegaLegend(m)));
       const seenOwn = new Set();
       const ownPool = [];
       for (const m of validMons) {
-        if (!opts.allowMegaSwap) {
+        if (!opts.allowMegaSwap && !includeUpgrades) {
           const ou = origUidOf(m);
           if (ou && seenOwn.has(ou)) continue;
           if (ou) seenOwn.add(ou);
@@ -2112,11 +2282,14 @@
       if (ownPool.length < (allowBorrow ? 2 : 3)) {
         return {
           teams: [], totals: { cleared: 0, g0: 0, g1: 0, g2: 0, g3: 0, g4: 0, geoVal: 0, shards: 0, money: 0, starf: 0, plate: 0, estMin: 0, spearhead: 0, core: 0, filler: 0 },
-          ranked: [], maxStartFloor, isMultiTerrain, planMode, recordInfo: null, parkedThemes: [], parkedBackups: [], allowBorrow, excludeMegaLegends,
+          ranked: [], maxStartFloor, isMultiTerrain, planMode, recordInfo: null, parkedThemes: [], parkedBackups: [], upgradeChecklist: [], allowBorrow, excludeMegaLegends: megaLegMode,
         };
       }
 
-      const borPool = allowBorrow ? buildUndergroundBorrowPool() : [];
+      const idealBorPool = buildUndergroundBorrowPool();
+      const borPool = allowBorrow
+        ? (borrowSource === 'real' ? realBorrows.filter((m) => m && DEX[m.id]) : idealBorPool)
+        : [];
 
       // 缓存各精灵在各主题的启发式分（避免重复计算）
       const scoreCache = new Map();
@@ -2207,11 +2380,33 @@
         return picked;
       };
 
-      // 对借宠队测试 Top 5 合法替代借宠，返回按真实模拟排序的 Top 3，并可自动升级为 #1 借宠
+      // 对借宠队测试合法替代借宠，返回按真实模拟排序的 Top 3；同时在真实借宠/无借宠时补充「建议向好友借」Top 3
       const auditAltBorrows = (teamMons, tk, seedBase) => {
-        if (!allowBorrow || !borPool.length) return { bestMons: teamMons, altBorrows: [], bestAvg: null };
         const borIdx = teamMons.findIndex(isBorrowedMon);
-        if (borIdx < 0) return { bestMons: teamMons, altBorrows: [], bestAvg: null };
+        const computeIdealHint = (pair) => {
+          const bonusIds = UG_THEME_BONUS_BORS[tk] || [];
+          const legalIdeal = idealBorPool
+            .filter((b) => isLegalUgTeam([...pair, b]))
+            .sort((a, b) => getSc(b, tk) - getSc(a, tk));
+          const cands = [...new Map([
+            ...bonusIds.map((id) => legalIdeal.find((b) => b.id === id)).filter(Boolean),
+            ...legalIdeal,
+          ].map((b) => [b.id, b])).values()].slice(0, 3);
+          return cands.map((b) => ({
+            id: b.id,
+            name: DEX[b.id]?.name || String(b.id),
+            shiny: !!b.shiny,
+            avgFloor: ugEvalTeamStats([...pair, b], tk, effStartFloor, Math.min(4, pCfg.altRuns), seedBase + 13).avgFloor,
+          })).sort((a, b) => b.avgFloor - a.avgFloor);
+        };
+
+        if (borIdx < 0) {
+          const hint = (borrowSource === 'real' && teamMons.length === 3)
+            ? computeIdealHint(teamMons.slice(0, 2))
+            : [];
+          return { bestMons: teamMons, altBorrows: [], idealAltBorrows: hint, bestAvg: null };
+        }
+        if (!allowBorrow || !borPool.length) return { bestMons: teamMons, altBorrows: [], idealAltBorrows: [], bestAvg: null };
         const ownPair = teamMons.filter((_, idx) => idx !== borIdx);
         const bonusIds = UG_THEME_BONUS_BORS[tk] || [];
         const legalBors = borPool
@@ -2235,7 +2430,8 @@
           shiny: !!x.mon.shiny,
           avgFloor: x.avgFloor,
         }));
-        return { bestMons: tested[0]?.team || teamMons, altBorrows, bestAvg: tested[0]?.avgFloor ?? null };
+        const idealAltBorrows = borrowSource === 'real' ? computeIdealHint(ownPair) : [];
+        return { bestMons: tested[0]?.team || teamMons, altBorrows, idealAltBorrows, bestAvg: tested[0]?.avgFloor ?? null };
       };
 
       const makeTeamRecord = (mons, tk, stats, meta = {}) => {
@@ -2248,6 +2444,7 @@
           isRecordTeam: !!meta.isRecordTeam,
           overflowSaved: null,
           altBorrows: meta.altBorrows || [],
+          idealAltBorrows: meta.idealAltBorrows || [],
           themeKey: tk,
           themeName: thObj.name,
           themeTypes: thObj.types || [],
@@ -2301,7 +2498,9 @@
         recordInfo = await findUndergroundRecordTeamAsync(ownPool, {
           startFloor: effStartFloor,
           allowBorrow,
-          excludeMegaLegends,
+          borrowSource,
+          realBorrows,
+          excludeMegaLegends: megaLegMode,
           allowedThemes: recAllowed.length ? recAllowed : allThemeKeys,
           precision,
           onProgress,
@@ -2315,8 +2514,16 @@
 
       // Step B: 实时动态派队模式（针对当前选定单图输出 Top 3 方案）
       if (planMode === 'dynamic') {
-        const dynParkSet = parkMode === 'custom' ? customParkSet : new Set(['ancient', 'dark', 'ossuary']);
-        const firstPlayableOpen = (openWaitingThemes || []).find((k) => themeByKey[k] && !dynParkSet.has(k));
+        const defaultDynPark = parkMode === 'custom'
+          ? customParkSet
+          : parkMode === 'auto-3'
+            ? new Set(['ancient', 'dark', 'ossuary'])
+            : parkMode === 'auto-1'
+              ? new Set(['dark'])
+              : parkMode === 'none'
+                ? new Set()
+                : new Set(['ancient', 'dark']);
+        const firstPlayableOpen = (openWaitingThemes || []).find((k) => themeByKey[k] && !defaultDynPark.has(k));
         const tk = themeKey === 'all'
           ? (firstPlayableOpen
             || (openWaitingThemes || []).find((k) => themeByKey[k])
@@ -2370,7 +2577,7 @@
           if (pickedSigs.has(sig)) continue;
           const aud = auditAltBorrows(c.mons, tk, 44001 + i * 13);
           const stats = ugEvalTeamStats(aud.bestMons, tk, effStartFloor, pCfg.verifyRuns, 66001 + i * 19);
-          verified.push({ mons: aud.bestMons, ownUids: c.ownUids, altBorrows: aud.altBorrows, stats });
+          verified.push({ mons: aud.bestMons, ownUids: c.ownUids, altBorrows: aud.altBorrows, idealAltBorrows: aud.idealAltBorrows, stats });
         }
         verified.sort((a, b) => b.stats.avgFloor - a.stats.avgFloor);
 
@@ -2384,6 +2591,7 @@
             isActiveBay: activeThemes.includes(tk),
             isOpenBay: openWaitingThemes.includes(tk),
             altBorrows: v.altBorrows,
+            idealAltBorrows: v.idealAltBorrows,
             label: `方案 ${teams.length + 1}`,
           }));
         }
@@ -2425,8 +2633,8 @@
       let activeNonRecKeys = [...nonRecCandidates];
       const poolsA = {};
 
-      if (isMultiTerrain && parkMode === 'auto' && nonRecCandidates.length > 8) {
-        // 先在所有非冲高主题上快速建池 + 初筛，用于自动选出最差 3 图（先锁最弱 2 图，再全局联调最优第 3 停靠图）
+      if (isMultiTerrain && isAutoPark && nonRecCandidates.length > autoParkCount + 2) {
+        // 先在所有非冲高主题上快速建池 + 初筛，用于按设定数量自动选出最差 1/2/3 图
         for (let ti = 0; ti < nonRecCandidates.length; ti++) {
           if (isCancelled()) return null;
           const tk = nonRecCandidates[ti];
@@ -2451,7 +2659,7 @@
           screened.sort((a, b) => b.avg - a.avg);
           poolsA[tk] = screened;
         }
-        // 根据各图 Top 3 团队均层排升序：直接停靠最弱 2 图（防止单队偶发高分波动）
+        // 根据各图 Top 3 团队均层排升序（防止单队偶发高分波动）
         const top3Mean = (tk) => {
           const arr = poolsA[tk] || [];
           const n = Math.min(3, arr.length);
@@ -2461,19 +2669,38 @@
           return sum / n;
         };
         const byBest = [...nonRecCandidates].sort((a, b) => top3Mean(a) - top3Mean(b));
-        const p1 = byBest[0];
-        const p2 = byBest[1];
-        const restAfter2 = byBest.slice(2);
-        // 第 3 个停靠图：在前 5 弱图里逐个试停，用 150 次重启全局互斥求解找出 8 图总和最大方案！
-        const p3Cands = restAfter2.slice(0, Math.min(5, restAfter2.length));
-        let bestP3 = p3Cands[0];
-        let bestSum = -1;
-        for (const p3 of p3Cands) {
-          const try8 = restAfter2.filter((k) => k !== p3);
-          const sol = solveUgDisjoint(try8, poolsA, 150);
-          if (sol.score > bestSum) { bestSum = sol.score; bestP3 = p3; }
+        if (autoParkCount === 1) {
+          let bestP1 = byBest[0];
+          let bestSum = -1;
+          for (const p1 of byBest.slice(0, Math.min(3, byBest.length))) {
+            const sol = solveUgDisjoint(byBest.filter((k) => k !== p1), poolsA, 150);
+            if (sol.score > bestSum) { bestSum = sol.score; bestP1 = p1; }
+          }
+          parkedThemeKeys = [bestP1].filter(Boolean);
+        } else if (autoParkCount === 2) {
+          const p1 = byBest[0];
+          const rest1 = byBest.slice(1);
+          let bestP2 = rest1[0];
+          let bestSum = -1;
+          for (const p2 of rest1.slice(0, Math.min(4, rest1.length))) {
+            const sol = solveUgDisjoint(rest1.filter((k) => k !== p2), poolsA, 150);
+            if (sol.score > bestSum) { bestSum = sol.score; bestP2 = p2; }
+          }
+          parkedThemeKeys = [p1, bestP2].filter(Boolean);
+        } else {
+          const p1 = byBest[0];
+          const p2 = byBest[1];
+          const restAfter2 = byBest.slice(2);
+          const p3Cands = restAfter2.slice(0, Math.min(5, restAfter2.length));
+          let bestP3 = p3Cands[0];
+          let bestSum = -1;
+          for (const p3 of p3Cands) {
+            const tryRest = restAfter2.filter((k) => k !== p3);
+            const sol = solveUgDisjoint(tryRest, poolsA, 150);
+            if (sol.score > bestSum) { bestSum = sol.score; bestP3 = p3; }
+          }
+          parkedThemeKeys = [p1, p2, bestP3].filter(Boolean);
         }
-        parkedThemeKeys = [p1, p2, bestP3].filter(Boolean);
         activeNonRecKeys = nonRecCandidates.filter((k) => !parkedThemeKeys.includes(k));
       } else {
         if (parkMode === 'custom') parkedThemeKeys = [...customParkSet];
@@ -2668,6 +2895,7 @@
             isActiveBay: activeThemes.includes(ft.tk),
             isOpenBay: openWaitingThemes.includes(ft.tk),
             altBorrows: aud.altBorrows,
+            idealAltBorrows: aud.idealAltBorrows,
           }));
           if (recordInfo) {
             recordInfo = { ...recordInfo, mons: aud.bestMons, stats, p90Floor: stats.p90Floor, p95Floor: stats.p95Floor, maxFloor: stats.maxFloor, ge400Rate: stats.ge400Rate };
@@ -2680,6 +2908,7 @@
             isActiveBay: activeThemes.includes(ft.tk),
             isOpenBay: openWaitingThemes.includes(ft.tk),
             altBorrows: aud.altBorrows,
+            idealAltBorrows: aud.idealAltBorrows,
           }));
         }
       }
@@ -2710,6 +2939,29 @@
         }
       }
 
+      const upgradeChecklist = [];
+      if (includeUpgrades) {
+        const seenUp = new Set();
+        for (const t of teams) {
+          for (const m of t.mons) {
+            if (!m || !m._upgradeKind) continue;
+            const k = `${m.id}:${m.shiny ? 1 : 0}`;
+            if (seenUp.has(k)) continue;
+            seenUp.add(k);
+            upgradeChecklist.push({
+              id: m.id,
+              name: DEX[m.id]?.name || String(m.id),
+              shiny: !!m.shiny,
+              kind: m._upgradeKind,
+              tag: m._upgradeTag || '',
+              gemNote: m._gemNote || '',
+              themeKey: t.themeKey,
+              themeName: t.themeName,
+            });
+          }
+        }
+      }
+
       onProgress(100, `已完成 ${teams.length} 支优化远征队规划`);
       return {
         teams,
@@ -2721,9 +2973,10 @@
         recordInfo,
         parkedThemes: parkedThemeKeys,
         parkedBackups,
+        upgradeChecklist,
         openWaitingThemes,
         allowBorrow,
-        excludeMegaLegends,
+        excludeMegaLegends: megaLegMode,
       };
     }
 
@@ -3870,6 +4123,7 @@
       evaluateUndergroundTeam,
       simulateUndergroundCustomAsync,
       scoreMonForUnderground,
+      buildUndergroundUpgradePool,
       findUndergroundRecordTeamAsync,
       recommendUndergroundTeams,
       recommendUndergroundDailyPlanAsync,
