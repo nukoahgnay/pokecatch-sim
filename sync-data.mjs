@@ -620,14 +620,15 @@ function extractGameData(G, win, build, appCode = '') {
     };
   });
 
-  // 预计算地下通道 7 个层数档位（1/25/50/75/100/150/200+）每层的真实期望掉落（含 v0.6.0 超级晶洞 geode4）
+  // 预计算地下通道各层数档位（v0.6.401+ 含 250F+，支持守护者独立权重 .g）每层的真实期望掉落
   const bandEv = U.LOOT.BANDS.map((minFloor, b) => {
-    const wallItems = U.LOOT.ITEMS.filter((x) => x.w[b] > 0);
-    const guardItems = U.LOOT.ITEMS.filter((x) => x.w[b] > 0 && x.guard);
-    const wSum = wallItems.reduce((a, x) => a + x.w[b], 0) || 1;
-    const gSum = guardItems.reduce((a, x) => a + x.w[b], 0) || 1;
-    const wp = (id) => (wallItems.find((x) => x.id === id)?.w[b] || 0) / wSum;
-    const gp = (id) => (guardItems.find((x) => x.id === id)?.w[b] || 0) / gSum;
+    const wOf = (x, isGuard) => (isGuard && x.g ? x.g[b] : x.w[b]) || 0;
+    const wallItems = U.LOOT.ITEMS.filter((x) => wOf(x, false) > 0);
+    const guardItems = U.LOOT.ITEMS.filter((x) => x.guard && wOf(x, true) > 0);
+    const wSum = wallItems.reduce((a, x) => a + wOf(x, false), 0) || 1;
+    const gSum = guardItems.reduce((a, x) => a + wOf(x, true), 0) || 1;
+    const wp = (id) => { const it = wallItems.find((x) => x.id === id); return it ? wOf(it, false) / wSum : 0; };
+    const gp = (id) => { const it = guardItems.find((x) => x.id === id); return it ? wOf(it, true) / gSum : 0; };
     const gEvery = U.GUARD_EVERY || 10;
     const perFloor = (id) => U.LOOT.WALL_ROLLS * wp(id) + (U.LOOT.GUARD_ROLLS * gp(id)) / gEvery;
     const g0 = perFloor('geode0');
@@ -781,6 +782,8 @@ function extractGameData(G, win, build, appCode = '') {
       TEAM_SIZE: C.TEAM_SIZE,
       MAX_LEVEL: C.MAX_LEVEL,
       SHINY_STAT_BONUS: C.SHINY_STAT_BONUS,
+      ARCEUS_FORM_STAT: C.ARCEUS_FORM_STAT ?? 0.01,
+      ARCEUS_ALL_STAT: C.ARCEUS_ALL_STAT ?? 0.2,
       SHINY_DEX: C.SHINY_DEX || { ON: false, MAX: 0.2, STEPS: 10 },
       RANK_MAX: C.UNDERGROUND.RANK_MAX,
       RANK_STAT: C.UNDERGROUND.RANK_STAT,
@@ -795,6 +798,8 @@ function extractGameData(G, win, build, appCode = '') {
       ACC_CURVE: C.ACC_CURVE,
       MULTI_HIT: C.MULTI_HIT,
       MULTI_HIT_ODDS: C.MULTI_HIT_ODDS,
+      POWER_IF: C.POWER_IF || {},
+      POWER_HP: C.POWER_HP || {},
       MOVE_POWER_OVERRIDES: C.MOVE_POWER_OVERRIDES,
       SIGNATURE_POWER: C.SIGNATURE_POWER,
       MOVE_BLACKLIST: C.MOVE_BLACKLIST,
@@ -845,6 +850,7 @@ function extractGameData(G, win, build, appCode = '') {
       BP_FLOOR: C.TOWER.BP_FLOOR,
       BP_BOSS: C.TOWER.BP_BOSS,
       RANKS: C.TOWER.RANKS,
+      SHINY: C.TOWER?.SHINY || { FLOORS: [201, 211, 221], STAT: 15 },
       THEME_FLOORS: C.TOWER.THEME_FLOORS,
       BOSS_EVERY: C.TOWER.BOSS_EVERY,
       BOSS_LEVEL: C.TOWER.BOSS_LEVEL,

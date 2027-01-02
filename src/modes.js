@@ -534,8 +534,8 @@
       };
     }
 
-    function createTrainerEnemy(id, level, rank, statMult) {
-      const mock = { id, level, rank: rank || 0, statMult: statMult || 1, shiny: false, foe: true };
+    function createTrainerEnemy(id, level, rank, statMult, isShiny = false, sb = null) {
+      const mock = { id, level, rank: rank || 0, statMult: statMult || 1, shiny: !!isShiny, ...(sb != null ? { sb } : {}), foe: true };
       const st = engine.statsOf(mock, null);
       const mh = Math.floor(st.hp * Math.min(C.HP_LEVEL_MAX, 1 + C.HP_LEVEL_SCALE * level / 100) * C.HP_BOOST);
       const dmg = [];
@@ -582,7 +582,7 @@
           const d = att.dmg[i];
           const eff = engine.typeEff(d.type, def.types);
           if (eff === 0) continue;
-          const sc = (lvTerm * d.power * (d.isPhys ? aAtk / dDef : aSpa / dSpd) / 50 + 2) * (d.acc / 100) * d.stab * eff;
+          const sc = (lvTerm * d.power * engine.selectPowerMult(d.key, att, def, ignoreSt) * (d.isPhys ? aAtk / dDef : aSpa / dSpd) / 50 + 2) * (d.acc / 100) * d.stab * eff;
           if (sc > bestSc) { bestSc = sc; best = d; }
         }
         return best || { key: 'struggle', type: 'normal', isPhys: true, power: 50, acc: 100, stab: 1, typeless: true };
@@ -592,7 +592,8 @@
         const defv = Math.max(1, mv.isPhys ? def.st.def * (ignoreSt ? 1 : stStat(def, 'def')) : def.st.spd * (ignoreSt ? 1 : stStat(def, 'spd')));
         const eff = mv.typeless ? 1 : engine.typeEff(mv.type, def.types);
         if (eff === 0) return 0;
-        const base = (2 * att.level / 5 + 2) * mv.power * off / defv / 50 + 2;
+        const effPow = mv.power * engine.powerCondMult(mv.key, att, def, ignoreSt);
+        const base = (2 * att.level / 5 + 2) * effPow * off / defv / 50 + 2;
         const lvGap = C.LEVEL_GAP ** (att.level - def.level);
         return Math.max(1, Math.floor(base * (mv.typeless ? 1 : mv.stab) * eff * lvGap * (crit ? C.CRIT_MULT : 1) * roll));
       };
@@ -735,6 +736,14 @@
                 if (dmg > 0) {
                   def.hp = Math.max(0, def.hp - dmg);
                   calm = 0;
+                  if (def.hp > 0) {
+                    const cureSpec = C.POWER_IF?.[mv.key];
+                    if (cureSpec?.cure && cureSpec.foe?.includes(def.status)) {
+                      def.status = null;
+                      def.bit = 0;
+                      def.sleep = 0;
+                    }
+                  }
                   if (def.hp > 0 && def.status === 'freeze' && mv.type === 'fire') def.status = null;
                   if (def.hp > 0 && ST.moves[mv.key]) {
                     const row = ST.moves[mv.key];
@@ -2239,6 +2248,14 @@
     // 升级版地下通道推荐器：好友借宠（Top-3 替补）、冲高队锁定、排除 Mega 神兽、自动/手动停靠 3 图、9A+9B 联合优化、动态派队
     async function recommendUndergroundUpgradedAsync(poolMons, themeKey, opts) {
       const yieldTick = () => new Promise((r) => setTimeout(r, 0));
+      const nowPerf = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+      let _lastYield = nowPerf();
+      const maybeYield = async () => {
+        if (nowPerf() - _lastYield >= 14) {
+          await yieldTick();
+          _lastYield = nowPerf();
+        }
+      };
       const {
         numTeams, startMode, maxStartFloor, isMultiTerrain, activeThemes, openWaitingThemes = activeThemes,
         allowBorrow, borrowSource = 'ideal', realBorrows = [], excludeMegaLegends, includeUpgrades = false,
@@ -2291,7 +2308,7 @@
         ? (borrowSource === 'real' ? realBorrows.filter((m) => m && DEX[m.id]) : idealBorPool)
         : [];
 
-      // 缓存各精灵在各主题的启发式分（避免重复计算）
+      // 缓存各精灵在各主题的启发式分（分片预热，避免大盒子在 sort() 内一次性阻塞数秒）
       const scoreCache = new Map();
       const getSc = (m, tk) => {
         const k = m.uid + '|' + tk;
@@ -2299,6 +2316,15 @@
         if (v === undefined) { v = scoreMonForUnderground(m, tk); scoreCache.set(k, v); }
         return v;
       };
+      const prewarmThemes = isMultiTerrain ? allThemeKeys : (themeByKey[themeKey] ? [themeKey] : allThemeKeys.slice(0, 1));
+      if (ownPool.length > 60) {
+        for (let i = 0; i < ownPool.length; i++) {
+          for (let ti = 0; ti < prewarmThemes.length; ti++) {
+            getSc(ownPool[i], prewarmThemes[ti]);
+          }
+          if ((i & 31) === 31) await maybeYield();
+        }
+      }
 
       // 生成某主题下候选队（2自备+1借宠 或 纯3自备），保证 pool 内每个精灵都至少出现若干次以便互斥求解
       const buildThemeCands = (tk, monList, limit, allowPureFallback = false) => {
@@ -2547,6 +2573,7 @@
           if (isCancelled()) return null;
           const st = ugEvalTeamStats(cands[i].mons, tk, effStartFloor, pCfg.screenRuns, 33001 + i * 7);
           screened.push({ ...cands[i], avg: st.avgFloor });
+          await maybeYield();
         }
         screened.sort((a, b) => b.avg - a.avg);
 
@@ -2578,6 +2605,7 @@
           const aud = auditAltBorrows(c.mons, tk, 44001 + i * 13);
           const stats = ugEvalTeamStats(aud.bestMons, tk, effStartFloor, pCfg.verifyRuns, 66001 + i * 19);
           verified.push({ mons: aud.bestMons, ownUids: c.ownUids, altBorrows: aud.altBorrows, idealAltBorrows: aud.idealAltBorrows, stats });
+          await maybeYield();
         }
         verified.sort((a, b) => b.stats.avgFloor - a.stats.avgFloor);
 
@@ -2648,6 +2676,7 @@
           for (let i = 0; i < cands.length; i++) {
             const st = ugEvalTeamStats(cands[i].mons, tk, effStartFloor, pCfg.screenRuns, 21001 + ti * 29);
             screened.push({ ...cands[i], avg: st.avgFloor });
+            await maybeYield();
           }
           screened.sort((a, b) => b.avg - a.avg);
           // 对各主题 Top 2 候选加测至 >=8 局，消除小样本抖动导致误判停靠槽
@@ -2655,6 +2684,7 @@
           for (let i = 0; i < Math.min(2, screened.length); i++) {
             const st = ugEvalTeamStats(screened[i].mons, tk, effStartFloor, parkVerifyRuns, 29001 + ti * 31);
             screened[i].avg = st.avgFloor;
+            await maybeYield();
           }
           screened.sort((a, b) => b.avg - a.avg);
           poolsA[tk] = screened;
@@ -2839,6 +2869,7 @@
               for (let i = 0; i < cands.length; i++) {
                 const st = ugEvalTeamStats(cands[i].mons, tk, effStartFloor, pCfg.screenRuns, 71001 + ti * 23);
                 screened.push({ ...cands[i], avg: st.avgFloor });
+                await maybeYield();
               }
               screened.sort((a, b) => b.avg - a.avg);
               poolsB[tk] = screened;
@@ -2869,6 +2900,7 @@
           for (let i = 0; i < cands.length; i++) {
             const st = ugEvalTeamStats(cands[i].mons, tk, effStartFloor, pCfg.screenRuns, 31001 + finalTeams.length * 17);
             if (st.avgFloor > bestA) { bestA = st.avgFloor; bestC = cands[i]; }
+            await maybeYield();
           }
           if (!bestC) break;
           for (const u of bestC.ownUids) usedOwned.add(u);
@@ -3282,13 +3314,23 @@
       const picked = towerShuffle(pool, rng).slice(0, TW.SIZE);
       const lv = Math.min(TW.LEVEL_MAX, towerLevelOf(floor) + (isBoss ? TW.BOSS_LEVEL : 0));
       const { ranks, statMult } = towerRankSplit(towerRankPts(floor, isBoss), picked.length);
+      const shinyCfg = TW.SHINY || { FLOORS: [201, 211, 221], STAT: 15 };
+      const shinyCount = (shinyCfg.FLOORS || []).filter((fl) => floor >= fl).length;
+      const shinyBonusPct = Number(shinyCfg.STAT) || 15;
       const spec = {
         floor,
         theme,
         isBoss,
         level: lv,
         statMult,
-        enemies: picked.map((d, idx) => ({ id: d.id, level: lv, rank: ranks[idx], statMult })),
+        enemies: picked.map((d, idx) => ({
+          id: d.id,
+          level: lv,
+          rank: ranks[idx],
+          statMult,
+          shiny: idx < shinyCount,
+          sb: idx < shinyCount ? shinyBonusPct : null,
+        })),
       };
       if (towerSpecCache.size > 4000) towerSpecCache.clear();
       towerSpecCache.set(ck, spec);
@@ -3376,7 +3418,7 @@
           const d = att.dmg[i];
           const eff = engine.typeEff(d.type, def.types);
           if (eff === 0) continue;
-          const sc = (lvTerm * d.power * (d.isPhys ? aAtk / dDef : aSpa / dSpd) / 50 + 2) * (d.acc / 100) * d.stab * eff;
+          const sc = (lvTerm * d.power * engine.selectPowerMult(d.key, att, def, ignoreSt) * (d.isPhys ? aAtk / dDef : aSpa / dSpd) / 50 + 2) * (d.acc / 100) * d.stab * eff;
           if (sc > bestSc) { bestSc = sc; best = d; }
         }
         return best || { key: 'struggle', type: 'normal', isPhys: true, power: 50, acc: 100, stab: 1, typeless: true };
@@ -3386,7 +3428,7 @@
         const defv = Math.max(1, mv.isPhys ? def.st.def * (ignoreSt ? 1 : stStat(def, 'def')) : def.st.spd * (ignoreSt ? 1 : stStat(def, 'spd')));
         const eff = mv.typeless ? 1 : engine.typeEff(mv.type, def.types);
         if (eff === 0) return 0;
-        const pw = powerOverride != null ? powerOverride : mv.power;
+        const pw = (powerOverride != null ? powerOverride : mv.power) * engine.powerCondMult(mv.key, att, def, ignoreSt);
         const base = (2 * att.level / 5 + 2) * pw * off / defv / 50 + 2;
         const lvGap = C.LEVEL_GAP ** (att.level - def.level);
         return Math.max(1, Math.floor(base * (mv.typeless ? 1 : mv.stab) * eff * lvGap * (crit ? C.CRIT_MULT : 1) * roll));
@@ -3798,7 +3840,7 @@
         }
 
         const spec = towerFloorSpec(fl, weekKey);
-        const enemies = spec.enemies.map((e) => createTrainerEnemy(e.id, e.level, e.rank, e.statMult));
+        const enemies = spec.enemies.map((e) => createTrainerEnemy(e.id, e.level, e.rank, e.statMult, !!e.shiny, e.sb));
         const preHpMap = new Map();
         for (let i = 0; i < allies.length; i++) {
           if (allies[i].hp > 0) preHpMap.set(allies[i], allies[i].hp);

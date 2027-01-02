@@ -258,10 +258,47 @@
     let shinyDexCache = Object.create(null);
     let shinyDexOverride = 'auto'; // 'auto'（存档读真实异色图鉴，模板按 SHINY_STAT_BONUS）| 'max20' | 'legacy10' | 'custom'
     let shinyCustomBonus = 0.14;   // 自定义闪光加成（0..1，默认 +14%）
+    let arceusRank5Count = 0;
+
+    function isArceusId(id) {
+      const n = Number(id);
+      return n === 493 || DEX[n]?.single === 493;
+    }
+
+    function recomputeArceusRank5(saveRaw) {
+      if (!saveRaw || typeof saveRaw !== 'object') return 0;
+      const forms = new Set();
+      const checkMon = (m) => {
+        if (!m || !isArceusId(m.id)) return;
+        const rk = Number(m.rank) || 0;
+        if (rk >= 5) forms.add(Number(m.id));
+      };
+      if (saveRaw.fmt === 2 && Array.isArray(saveRaw.mz?.m)) {
+        for (const row of saveRaw.mz.m) {
+          if (Array.isArray(row) && row[1] != null && isArceusId(row[1])) {
+            const extra = row[7];
+            const rk = Number(extra?.rank) || 0;
+            if (rk >= 5) forms.add(Number(row[1]));
+          }
+        }
+      } else if (Array.isArray(saveRaw.mons)) {
+        for (const m of saveRaw.mons) checkMon(m);
+      }
+      if (Array.isArray(saveRaw.pension?.mons)) {
+        for (const slot of saveRaw.pension.mons) checkMon(slot?.mon);
+      }
+      if (Array.isArray(saveRaw.under?.slots)) {
+        for (const s of saveRaw.under.slots) {
+          for (const m of s?.mons || []) checkMon(m);
+        }
+      }
+      return forms.size;
+    }
 
     function setShinyDexSave(saveRaw) {
       shinyDexRaw = saveRaw && typeof saveRaw === 'object' ? saveRaw : null;
       shinyDexCache = Object.create(null);
+      arceusRank5Count = recomputeArceusRank5(shinyDexRaw);
     }
 
     function setShinyCustomPct(pct) {
@@ -320,7 +357,7 @@
 
     function shinyBonusOf(mon) {
       if (!mon?.shiny) return 0;
-      if (mon.foe) return C.SHINY_STAT_BONUS || 0.1;
+      if (mon.foe) return mon.sb >= 0 ? mon.sb / 100 : (C.SHINY_STAT_BONUS || 0.1);
       if (!C.SHINY_DEX?.ON) return C.SHINY_STAT_BONUS || 0.1;
       if (mon._shinyBonus != null) return mon._shinyBonus;
       if (mon._source === 'tpl') {
@@ -442,8 +479,15 @@
       return r;
     }
 
+    function arceusFormBonusOf(mon) {
+      if (!mon || mon.foe || !isArceusId(mon.id) || arceusRank5Count <= 0) return 0;
+      const totalForms = 18;
+      if (arceusRank5Count >= totalForms) return C.ARCEUS_ALL_STAT ?? 0.2;
+      return arceusRank5Count * (C.ARCEUS_FORM_STAT ?? 0.01);
+    }
+
     function statScale(mon, eliteTier = 0) {
-      return (1 + shinyBonusOf(mon)) * (mon.statMult || 1) * (C.RANK_STAT ** effectiveRank(mon, eliteTier));
+      return (1 + shinyBonusOf(mon)) * (1 + arceusFormBonusOf(mon)) * (mon.statMult || 1) * (C.RANK_STAT ** effectiveRank(mon, eliteTier));
     }
 
     function lvlOf(mon, zoneLevel) {
@@ -579,6 +623,53 @@
       return fx && fx[0] === stat ? fx[1] : 1;
     }
 
+    const POWER_IF = C.POWER_IF || {};
+    const POWER_HP = C.POWER_HP || {};
+
+    function hpRatioOf(mon) {
+      const mh = Math.max(1, mon?._maxHp ?? mon?.maxHp ?? 1);
+      const cur = mon?.hp == null ? mh : mon.hp;
+      return Math.min(1, Math.max(0, cur / mh));
+    }
+
+    function powerCondMult(moveKey, att, def, ignoreStatus = false) {
+      const hpSpec = POWER_HP[moveKey];
+      if (hpSpec) {
+        const basePow = Math.max(1, movePower(moveKey));
+        const ratio = ignoreStatus ? 1 : hpRatioOf(hpSpec.foe ? def : att);
+        if (hpSpec.low) {
+          const ea = Math.floor(48 * ratio);
+          const row = hpSpec.low.find(([d]) => ea <= d) || hpSpec.low[hpSpec.low.length - 1];
+          return row[1] / basePow;
+        }
+        return Math.max(1 / basePow, ratio);
+      }
+      if (ignoreStatus) return 1;
+      const ifSpec = POWER_IF[moveKey];
+      if (!ifSpec) return 1;
+      const cond = ifSpec.foe
+        ? ifSpec.foe.includes(def?.status)
+        : ifSpec.self
+          ? ifSpec.self.includes(att?.status)
+          : ((def?.hp ?? def?._maxHp ?? 1) * 2 <= (def?._maxHp ?? def?.maxHp ?? 1));
+      if (!cond) return 1;
+      return ifSpec.fullAtk ? 2 / statusStatMult(att, 'atk') : 2;
+    }
+
+    function selectPowerMult(moveKey, att, def, ignoreStatus = false) {
+      return POWER_IF[moveKey]?.cure ? 1 : powerCondMult(moveKey, att, def, ignoreStatus);
+    }
+
+    function maxPowerMultOf(moveKey) {
+      const hpSpec = POWER_HP[moveKey];
+      if (hpSpec?.low) {
+        return Math.max(1, hpSpec.low[0][1] / Math.max(1, movePower(moveKey)));
+      }
+      const ifSpec = POWER_IF[moveKey];
+      if (ifSpec) return ifSpec.fullAtk ? 4 : 2;
+      return 1;
+    }
+
     function canGetStatus(mon, st) {
       if (st === 'confusion') return !mon.confused;
       if (mon.status) return false;
@@ -694,6 +785,7 @@
         id: boss.foeId,
         level: zoneLevel,
         shiny: isChroma,
+        ...(isChroma ? { sb: (C.ELITE?.CHROMA?.STAT ?? C.SHINY_STAT_BONUS ?? 0.1) * 100 } : {}),
         foe: true,
         rank: elite,
         elite,
@@ -856,7 +948,7 @@
           const off = d.isPhys ? a._st.atk : a._st.spa;
           // 考虑 Boss 可能因睡眠/冰冻降防（×0.75），取最低防御作为安全上界
           const minDef = Math.max(1, (d.isPhys ? foe._st.def : foe._st.spd) * 0.75);
-          const dmg = Math.floor(((2 * a._lv / 5 + 2) * d.minPower * off / minDef / 50 + 2) * d.stab * (wMultByType[d.type] ?? 1) * eff * lvGap * 0.85);
+          const dmg = Math.floor(((2 * a._lv / 5 + 2) * d.minPower * maxPowerMultOf(d.key) * off / minDef / 50 + 2) * d.stab * (wMultByType[d.type] ?? 1) * eff * lvGap * 0.85);
           if (dmg > top) top = dmg;
         }
         allyMaxMinDmg[i] = top;
@@ -886,7 +978,8 @@
         const stabWeather = mv.typeless
           ? 1
           : (att._types.includes(mv.type) ? 1.5 : 1) * (wMultByType[mv.type] ?? 1);
-        const base = (2 * att._lv / 5 + 2) * mv.power * off / defv / 50 + 2;
+        const effPow = mv.power * powerCondMult(mv.key, att, def);
+        const base = (2 * att._lv / 5 + 2) * effPow * off / defv / 50 + 2;
         const lvGap = C.LEVEL_GAP ** (att._lv - def._lv);
         return Math.max(1, Math.floor(base * stabWeather * eff * lvGap * (isCrit ? C.CRIT_MULT : 1) * roll));
       }
@@ -925,7 +1018,7 @@
             const d = dmgs[i];
             const eff = typeEff(d.type, dTypes);
             if (eff === 0) continue;
-            const sc = (lvTerm * d.power * (d.isPhys ? aAtk / dDef : aSpa / dSpd) / 50 + 2)
+            const sc = (lvTerm * d.power * selectPowerMult(d.key, att, defs) * (d.isPhys ? aAtk / dDef : aSpa / dSpd) / 50 + 2)
               * d.accRate * d.stab * (wMultByType[d.type] ?? 1) * eff;
             if (sc > bestScore) { bestScore = sc; bestMv = d.mv; }
           }
@@ -941,7 +1034,7 @@
               const eff = typeEff(d.type, dj._types);
               if (eff === 0) continue;
               const defv = Math.max(1, (d.isPhys ? dj._st.def * statusStatMult(dj, 'def') : dj._st.spd * statusStatMult(dj, 'spd')));
-              sc += (lvTerm * d.power * off / defv / 50 + 2) * mult * eff;
+              sc += (lvTerm * d.power * selectPowerMult(d.key, att, dj) * off / defv / 50 + 2) * mult * eff;
             }
             if (sc > bestScore) { bestScore = sc; bestMv = d.mv; }
           }
@@ -972,7 +1065,7 @@
           const d = dmgs[i];
           const eff = typeEff(d.type, defTypes);
           if (eff === 0) continue;
-          const base = lvTerm * d.minPower * (d.isPhys ? aAtk / dDef : aSpa / dSpd) / 50 + 2;
+          const base = lvTerm * d.minPower * powerCondMult(d.key, effAtt, def) * (d.isPhys ? aAtk / dDef : aSpa / dSpd) / 50 + 2;
           const minDmg = Math.max(1, Math.floor(base * d.stab * (wMultByType[d.type] ?? 1) * eff * lvGap * 0.85));
           const scaled = isAlly ? minDmg : Math.max(1, Math.round(minDmg * cn));
           if (scaled < targetHp) continue;
@@ -1240,6 +1333,11 @@
           if (!isAlly && def.hp <= 0) meter.ko[def.uid] = 1;
         }
         if (res.damage && def.hp > 0) {
+          const cureSpec = POWER_IF[res.move.key];
+          if (cureSpec?.cure && cureSpec.foe?.includes(def.status)) {
+            delete def.bit;
+            clearBossLockStatus(def);
+          }
           if (def.status === 'freeze' && res.move.type === 'fire') clearBossLockStatus(def);
           const sec = effectOfMove(res.move.key, rng);
           if (sec && rng() * 100 < sec.chance * statusResistMult(def, battle, sec.status) && canGetStatus(def, sec.status)) {
@@ -1257,9 +1355,11 @@
         if (foe.hp <= 0) return;
         if (foe.status === 'sleep' || foe.status === 'freeze') return;
         if (foe.status === 'paralysis' && rng() < ST.bossStatus.PARA_BLOCK) return;
-        foe.rage = Math.min(foe.rageMax, foe.rage + 1);
-        const isBurst = foe.rage >= foe.rageMax;
         const targets = aliveAllies();
+        const teamSize = C.TEAM_SIZE || 6;
+        const rageDiv = C.LEGEND_ZONE.RAGE_TEAM ? Math.max(1, Math.min(teamSize, targets.length)) : teamSize;
+        foe.rage = Math.min(foe.rageMax, foe.rage + teamSize / rageDiv);
+        const isBurst = foe.rage >= foe.rageMax - 1e-9;
         if (!targets.length) return;
 
         const burstSharedMv = isBurst && !boss.burst ? pickBestMove(foe, targets) : null;
@@ -2535,7 +2635,8 @@
         const stabWeather = mv.typeless
           ? 1
           : (att._types.includes(mv.type) ? 1.5 : 1) * (wMultByType[mv.type] ?? 1);
-        const base = (2 * att._lv / 5 + 2) * mv.power * off / defv / 50 + 2;
+        const effPow = mv.power * powerCondMult(mv.key, att, def, ignoreStatus);
+        const base = (2 * att._lv / 5 + 2) * effPow * off / defv / 50 + 2;
         const lvGap = C.LEVEL_GAP ** (att._lv - def._lv);
         return Math.max(1, Math.floor(base * stabWeather * eff * lvGap * (isCrit ? C.CRIT_MULT : 1) * roll));
       }
@@ -2556,7 +2657,8 @@
           const d = dmgs[i];
           const eff = typeEff(d.type, dTypes);
           if (eff === 0) continue;
-          const sc = (lvTerm * d.power * (d.isPhys ? aAtk / dDef : aSpa / dSpd) / 50 + 2)
+          const pMult = selectPowerMult(d.key, att, def, ignoreStatus);
+          const sc = (lvTerm * d.power * pMult * (d.isPhys ? aAtk / dDef : aSpa / dSpd) / 50 + 2)
             * d.accRate * d.stab * (wMultByType[d.type] ?? 1) * eff;
           if (sc > bestScore) { bestScore = sc; bestMv = d.mv; }
         }
@@ -2602,7 +2704,7 @@
           const d = dmgs[i];
           const eff = typeEff(d.type, defTypes);
           if (eff === 0) continue;
-          const base = lvTerm * d.minPower * (d.isPhys ? aAtk / dDef : aSpa / dSpd) / 50 + 2;
+          const base = lvTerm * d.minPower * powerCondMult(d.key, effAtt, def) * (d.isPhys ? aAtk / dDef : aSpa / dSpd) / 50 + 2;
           const minDmg = Math.max(1, Math.floor(base * d.stab * (wMultByType[d.type] ?? 1) * eff * lvGap * 0.85));
           const scaled = isAlly ? minDmg : Math.max(1, Math.round(minDmg * cn));
           if (scaled < targetHp) continue;
@@ -2765,6 +2867,11 @@
           if (!isAlly && def.hp <= 0) meter.ko[def.uid] = 1;
         }
         if (res.damage && def.hp > 0) {
+          const cureSpec = POWER_IF[res.move.key];
+          if (cureSpec?.cure && cureSpec.foe?.includes(def.status)) {
+            delete def.bit;
+            clearBossLockStatus(def);
+          }
           if (def.status === 'freeze' && res.move.type === 'fire') clearBossLockStatus(def);
           const sec = effectOfMove(res.move.key, rng);
           if (sec && rng() * 100 < sec.chance * statusResistMult(def, battle, sec.status) && canGetStatus(def, sec.status)) {
@@ -3881,6 +3988,8 @@
       weatherMult,
       movePower,
       moveAcc,
+      powerCondMult,
+      selectPowerMult,
       learnOf,
       calcNormalAura,
       getBossConfig,
